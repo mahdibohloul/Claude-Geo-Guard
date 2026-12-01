@@ -48,6 +48,7 @@ class Quarantine:
         self.verdict = None
         self.binaries = frozenset()
         self.targets = []
+        self.helpers = set()
         self.frozen = {}
         self.escalated = False
 
@@ -63,13 +64,48 @@ class Quarantine:
     def expired(self):
         return self.active and time.monotonic() - self.since >= self.limit
 
+    def finish_if_exited(self, processes, binaries=()):
+        """Remember descendants across reparenting, including Electron workers that
+        run the same executable as the main process."""
+        if not self.active:
+            return False
+        self.binaries = self.binaries.union(binaries)
+        parents = {p.pid: p for p in processes}
+        for p in processes:
+            parent = parents.get(p.parent)
+            if parent and parent.start <= p.start:
+                self.helpers.add((p.pid, p.start))
+        if any(
+            p.executable in self.binaries and (p.pid, p.start) not in self.helpers
+            for p in processes
+        ):
+            return False
+        remaining = {(p.pid, p.start): p for p in processes}
+        remaining.update({k: p for k, p in self.frozen.items() if self._alive(p)})
+        # Frozen helpers cannot handle their parent's exit. Finish the closed app's
+        # tree without letting its network workers run again.
+        if remaining:
+            survivors = self.adapter.halt(list(remaining.values()))
+            if survivors:
+                # Retry cleanup on the next maintenance pass, even when the
+                # remaining helper is detached and has an unregistered binary.
+                self.targets = survivors
+                self.frozen = {(p.pid, p.start): p for p in survivors}
+                self._save()
+                return True
+        _log("runtime_pause_ended", logging.INFO, reason="Claude exited")
+        self._clear()
+        return True
+
     def engage(self, processes, binaries, verdict, adopted=()):
         first = not self.active
         if first:
             self.since = time.monotonic()
-        self.verdict, self.binaries = verdict, frozenset(binaries)
+        self.verdict = verdict
         self.targets = list(processes)
         self.frozen.update({(p.pid, p.start): p for p in adopted})
+        if self.finish_if_exited(processes, binaries):
+            return
         self.maintain(rescan=False, announce=not first)
         if first:
             _log(
@@ -89,9 +125,7 @@ class Quarantine:
             return
         if rescan:
             self.targets = self.adapter.scan(self.binaries, self.targets)
-            if not self.targets and not any(map(self._alive, self.frozen.values())):
-                _log("runtime_pause_ended", logging.INFO, reason="Claude exited")
-                self._clear()
+            if self.finish_if_exited(self.targets):
                 return
         keep = frozenset() if self.escalated else self.binaries
         self.frozen.update({(p.pid, p.start): p for p in self.adapter.pause(self.targets, keep)})
@@ -131,6 +165,8 @@ class Quarantine:
     def close(self, notifier):
         """The pause limit passed without a passing check: stop everything, then confirm."""
         processes = self.adapter.scan(self.binaries, self.targets)
+        if self.finish_if_exited(processes):
+            return
         processes += [p for p in self.frozen.values() if p not in processes]
         verdict = self.verdict
         reason = verdict.reason if verdict else "paused before the monitor restarted"
@@ -158,14 +194,18 @@ class Quarantine:
             return
         identities = [[p.pid, p.start] for p in self.frozen.values()]
         try:
-            atomic_write(self.state, json_bytes({"frozen": identities}))
+            atomic_write(
+                self.state, json_bytes({"frozen": identities, "helpers": sorted(self.helpers)})
+            )
         except OSError as error:
             _log("pause_state_unwritable", error_type=type(error).__name__)
 
     def recover(self, binaries):
         """Take over processes a crashed monitor left frozen; the next check decides."""
         try:
-            identities = json.loads(read(self.state) or b"{}").get("frozen", [])
+            saved = json.loads(read(self.state) or b"{}")
+            self.helpers = {tuple(key) for key in saved.get("helpers", [])}
+            identities = saved.get("frozen", [])
             frozen = [
                 p
                 for pid, start in identities

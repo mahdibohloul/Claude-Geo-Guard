@@ -11,7 +11,7 @@ import pytest
 
 from claude_geo_guard import config, monitor
 from claude_geo_guard.checker import Egress, Verdict, check
-from claude_geo_guard.platforms import Unroutable
+from claude_geo_guard.platforms import RouteInspectionError, Unroutable
 from claude_geo_guard.platforms.linux import networking, processes
 from claude_geo_guard.platforms.linux.networking import NetworkState
 
@@ -29,8 +29,6 @@ def same(fingerprint):
 def run_tick(verdicts, connectivity, **kwargs):
     killer = Mock()
     sequence = iter(verdicts)
-    kwargs.setdefault("pauser", Mock(side_effect=lambda found, binaries=(): list(found)))
-    kwargs.setdefault("resumer", Mock())
     result = monitor.tick(
         {"/opt/claude"},
         checker=lambda: next(sequence),
@@ -41,7 +39,7 @@ def run_tick(verdicts, connectivity, **kwargs):
         stop=Mock(wait=Mock(return_value=False)),
         **kwargs,
     )
-    return result, killer, kwargs
+    return result, killer
 
 
 @pytest.mark.parametrize(
@@ -85,6 +83,16 @@ def test_network_change_with_mismatch_is_not_transient():
     assert not verdict.allowed and not verdict.transient
 
 
+@pytest.mark.parametrize("country, transient", [("GB", True), ("FR", False)])
+def test_final_route_lookup_failure_preserves_observed_mismatch(country, transient):
+    routes = Mock(
+        side_effect=[NetworkState((4,), "a"), RouteInspectionError("IPv6 route is ambiguous")]
+    )
+    result = check(routes=routes, request=lambda _: Egress(country, "1.1.1.1"), environ={})
+    assert not result.allowed and result.transient is transient
+    assert result.reason == "IPv6 route is ambiguous" and result.countries == {4: country}
+
+
 def snapshot_with(route_types, monkeypatch):
     def run(args, **kwargs):
         if "get" in args:
@@ -112,7 +120,7 @@ def test_timeouts_recheck_quickly_then_enter_offline_mode_without_closing():
     connectivity = monitor.Connectivity(routes=same("home"), announce=announce)
     delays = []
     for _ in range(4):
-        result, killer, _ = run_tick([TIMEOUT], connectivity)
+        result, killer = run_tick([TIMEOUT], connectivity)
         assert result == [APP] and not killer.called
         delays.append(connectivity.delay(30))
     assert delays == [1, 3, 30, 30]
@@ -129,7 +137,7 @@ def test_offline_notices_can_be_turned_off_without_changing_behavior(caplog):
     connectivity.notices = False
     caplog.set_level("INFO", logger="claude-geo-guard")
     for _ in range(3):
-        result, killer, _ = run_tick([TIMEOUT], connectivity)
+        result, killer = run_tick([TIMEOUT], connectivity)
         assert result == [APP] and not killer.called
     assert connectivity.offline
     run_tick([ALLOWED], connectivity)
@@ -157,46 +165,33 @@ def test_no_route_enters_offline_mode_immediately():
 def test_mismatch_closes_claude_even_while_offline():
     connectivity = monitor.Connectivity(routes=same("home"))
     connectivity.offline, connectivity.failures = True, 3
-    _, killer, _ = run_tick([MISMATCH], connectivity)
+    _, killer = run_tick([MISMATCH], connectivity)
     killer.assert_called_once()
 
 
-def test_without_connectivity_a_timeout_still_closes():
-    _, killer, _ = run_tick([TIMEOUT], None)
-    killer.assert_called_once()
+def test_transient_failure_without_connectivity_keeps_session_running():
+    _, killer = run_tick([TIMEOUT], None)
+    killer.assert_not_called()
 
 
-def test_network_change_pauses_until_verified():
+def test_network_change_triggers_check_and_only_verification_accepts_network():
     connectivity = monitor.Connectivity(routes=same("cafe"))
     connectivity.allowed(ALLOWED)
+    _, killer = run_tick([TIMEOUT], connectivity, check_due=False)
+    killer.assert_not_called()
+    assert connectivity.known == {"home"}
     verified = Verdict(True, "verified", {4: "GB"}, "GB", fingerprint="cafe")
-    _, killer, calls = run_tick([TIMEOUT, verified], connectivity, check_due=False)
-    calls["pauser"].assert_called_once_with([APP], {"/opt/claude"})
-    calls["resumer"].assert_called_once_with([APP])
-    assert not killer.called and connectivity.known == {"cafe"}
-    # The verified network does not pause again, and an unscheduled event does no check.
-    result, _, calls = run_tick([], connectivity, check_due=False)
-    assert result == [APP] and not calls["pauser"].called
+    run_tick([verified], connectivity, check_due=False)
+    assert connectivity.known == {"cafe"}
+    result, _ = run_tick([], connectivity, check_due=False)
+    assert result == [APP]
 
 
-def test_network_change_to_wrong_country_closes_while_paused():
+def test_network_change_to_wrong_country_still_enforces():
     connectivity = monitor.Connectivity(routes=same("proxy"))
     connectivity.allowed(ALLOWED)
-    _, killer, calls = run_tick([MISMATCH], connectivity, check_due=False)
-    calls["pauser"].assert_called_once()
+    _, killer = run_tick([MISMATCH], connectivity, check_due=False)
     killer.assert_called_once()
-    calls["resumer"].assert_called_once()
-
-
-def test_unreachable_new_network_is_tolerated_after_paused_rechecks():
-    connectivity = monitor.Connectivity(routes=same("jungle"))
-    connectivity.allowed(ALLOWED)
-    _, killer, calls = run_tick([TIMEOUT] * 3, connectivity, check_due=False)
-    assert not killer.called and connectivity.offline
-    assert "jungle" in connectivity.known
-    calls["resumer"].assert_called_once()
-    _, _, calls = run_tick([], connectivity, check_due=False)
-    assert not calls["pauser"].called
 
 
 def test_blocked_network_has_a_stable_fingerprint():

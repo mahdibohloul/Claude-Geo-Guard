@@ -9,7 +9,7 @@ from . import config, executables, health, verdict_cache
 from .checker import Verdict, check
 from .desktop_launcher import LaunchBlocked
 from .platforms import backend
-from .platforms import Unroutable, pause, resume, scan, snapshot, terminate, watch
+from .platforms import Unroutable, scan, snapshot, terminate, watch
 from .quarantine import LIMIT_SECONDS, MAINTAIN_SECONDS, Quarantine
 from .storage import lock
 
@@ -74,12 +74,10 @@ OFFLINE_MESSAGE = (
     "running; only a confirmed country or IP mismatch stops it."
 )
 ONLINE_MESSAGE = "Connection verified again. Normal checks have resumed."
-# Starting another check while Claude is paused must stop after this long.
-PAUSE_SECONDS = 10
 
 
 def no_route(verdict):
-    """Denied before any request could leave: nothing can reach Anthropic either."""
+    """A transient failure before the checker could probe a public route."""
     return verdict.transient and not verdict.errors and not verdict.observations
 
 
@@ -136,21 +134,6 @@ class Connectivity:
         return interval
 
 
-def _confirm_while_paused(verdict, checker, stop):
-    started = time.monotonic()
-    for delay in Connectivity.RECHECK_SECONDS:
-        if (
-            not verdict.transient
-            or no_route(verdict)
-            or time.monotonic() - started >= PAUSE_SECONDS
-        ):
-            break
-        if stop.wait(delay) if stop is not None else time.sleep(delay):
-            break
-        verdict = checker()
-    return verdict
-
-
 def _log(event, level=logging.INFO, **details):
     LOG.log(level, json.dumps({"event": event, **details}))
 
@@ -167,62 +150,24 @@ def tick(
     paths=None,
     connectivity=None,
     check_due=True,
-    pauser=pause,
-    resumer=resume,
     quarantine=None,
     share=None,
 ):
     processes = scanner(binaries, previous)
+    if quarantine is not None and quarantine.finish_if_exited(processes, binaries):
+        return []
     if not processes:
         return []
-    paused = []
     moved = connectivity is not None and connectivity.moved()
     if not (check_due or moved):
         return processes
     if moved and share is not None:
         share(None)  # Hooks must not reuse a verdict from the previous network.
-    if moved and not (quarantine is not None and quarantine.active):
-        # Claude must not talk over an unchecked network while verification runs.
-        paused = pauser(processes, binaries)
-        _log("network_changed", logging.WARNING, paused_count=len(paused))
-    try:
-        return _decide(
-            binaries,
-            processes,
-            paused,
-            grace,
-            stop,
-            checker,
-            scanner,
-            killer,
-            notifier,
-            paths,
-            connectivity,
-            quarantine,
-            share,
-        )
-    finally:
-        resumer(paused)
-
-
-def _decide(
-    binaries,
-    processes,
-    paused,
-    grace,
-    stop,
-    checker,
-    scanner,
-    killer,
-    notifier,
-    paths,
-    connectivity,
-    quarantine,
-    share=None,
-):
     verdict = checker()
-    if paused:
-        verdict = _confirm_while_paused(verdict, checker, stop)
+    if quarantine is not None and quarantine.active:
+        processes = scanner(binaries, processes)
+        if quarantine.finish_if_exited(processes):
+            return []
     if share is not None:
         share(verdict)
     LOG.info(
@@ -245,8 +190,10 @@ def _decide(
             _log("connection_restored")
             connectivity.tell(ONLINE_MESSAGE)
         return processes
-    if verdict.transient and connectivity is not None:
-        conclusive = bool(paused) or no_route(verdict)
+    if verdict.transient:
+        if connectivity is None:
+            return processes
+        conclusive = no_route(verdict)
         if connectivity.unreachable(conclusive):
             _log("offline_mode", logging.WARNING, reason=verdict.reason)
             connectivity.tell(OFFLINE_MESSAGE)
@@ -255,7 +202,8 @@ def _decide(
         return processes
     if not verdict.allowed:
         # Refresh ancestry after network I/O; retain already identified children.
-        processes = scanner(binaries, processes)
+        if quarantine is None or not quarantine.active:
+            processes = scanner(binaries, processes)
         if not processes:
             return []
         # A disable during a slow network probe takes effect before termination.
@@ -266,8 +214,7 @@ def _decide(
             except (OSError, ValueError):
                 pass  # An unreadable configuration still fails closed.
         if quarantine is not None:
-            quarantine.engage(processes, binaries, verdict, adopted=paused)
-            paused.clear()  # Now held by the quarantine, not resumed by this check.
+            quarantine.engage(processes, binaries, verdict)
             return processes
         LOG.warning(
             json.dumps(
@@ -429,7 +376,7 @@ def _rest(wake, seconds, quarantine):
         if wake.stop.is_set() or time.monotonic() >= end:
             return False
         quarantine.maintain()
-        if quarantine.expired():
+        if not quarantine.active or quarantine.expired():
             return False
 
 

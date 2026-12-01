@@ -97,7 +97,7 @@ def test_installed_hook_ignores_caller_xdg_roots(environment, tmp_path):
     assert hook().returncode == 2  # An atomic edit applies at the next check.
     paths.guard_config.unlink()
     denied = hook()
-    assert denied.returncode == 2 and str(paths.guard_config) in denied.stderr
+    assert denied.returncode == 2 and not denied.stdout and not denied.stderr
     assert not elsewhere.exists()
 
 

@@ -80,6 +80,7 @@ class FakeDesktop:
             assert time.monotonic() < deadline, f"fake desktop did not start: {seen}"
             time.sleep(0.05)
             seen += self.drain()
+        self.initial_processes = self.processes()
 
     def drain(self):
         counts = Counter()
@@ -110,7 +111,7 @@ class FakeDesktop:
         return processes.scan(self.binaries)
 
     def close(self):
-        targets = processes.scan(self.binaries)
+        targets = processes.scan(self.binaries, self.initial_processes)
         for process in targets:
             os.kill(process.pid, signal.SIGKILL)
         try:
@@ -336,6 +337,50 @@ def test_exit_while_paused_ends_quietly():
     adapter.alive = False
     held.maintain()
     assert not held.active
+
+
+def test_remaining_independent_session_keeps_protection():
+    adapter = FakeAdapter()
+    held = Quarantine(None, None, adapter)
+    other = processes.Process(20, 3, 1, "/opt/claude")
+    renderer = processes.Process(12, 3, 10, "/opt/claude")
+    held.engage([adapter.app, renderer, other], {"/opt/claude"}, MISMATCH)
+    reparented = processes.Process(12, 3, 1, "/opt/claude")
+    adapter.scan = Mock(return_value=[other, reparented])
+    held.maintain()
+    assert held.active and adapter.halted == []
+    adapter.scan.return_value = [reparented]
+    notifier = Mock()
+    held.close(notifier)
+    assert not held.active and adapter.halted == [[reparented, adapter.helper]]
+    notifier.assert_not_called()
+
+
+@pytest.mark.parametrize("fake", MODES, indirect=True, ids=["scope", "unscoped"])
+@pytest.mark.parametrize("during_check", [False, True], ids=["before-check", "during-check"])
+def test_force_quit_while_paused_stops_checks(fake, control, tmp_path, during_check):
+    announce = Mock()
+    journal = tmp_path / "paused.json"
+    held = Quarantine(journal, announce, processes)
+    targets = fake.processes()
+    held.engage(targets, fake.binaries, MISMATCH)
+
+    def force_quit():
+        fake.main.kill()
+        fake.main.wait(timeout=5)
+        assert fake.processes(), "Electron helpers should outlive their main process"
+        return ALLOWED
+
+    checker = Mock(side_effect=force_quit)
+    if not during_check:
+        force_quit()
+    assert monitor.tick(fake.binaries, targets, checker=checker, quarantine=held) == []
+    assert checker.call_count == int(during_check)
+    assert not held.active and not journal.exists()
+    assert not processes.scan(fake.binaries, targets)
+    assert monitor.tick(fake.binaries, checker=checker, quarantine=held) == []
+    assert checker.call_count == int(during_check)
+    announce.assert_called_once()
 
 
 def test_crashed_monitor_pause_is_recovered(tmp_path):

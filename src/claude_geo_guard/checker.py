@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
-from .platforms import Unroutable, snapshot
+from .platforms import RouteInspectionError, Unroutable, snapshot
 from . import config, dns_guard
 from .policy import COUNTRIES, normalize_country
 
@@ -288,6 +288,8 @@ def check(*, routes=snapshot, request=None, environ=None, allowed_country=None) 
             before = routes()
         except Unroutable as error:
             return verdict(False, f"network unavailable: {error}", transient=True)
+        except RouteInspectionError as error:
+            return verdict(False, str(error), transient=True)
         if not before.families:
             return verdict(False, "no usable public routes", transient=True)
         hosts = [*TRACE_HOSTS] if preferences["split_tunnel"] else [*TRACE_HOSTS, None]
@@ -389,6 +391,8 @@ def check(*, routes=snapshot, request=None, environ=None, allowed_country=None) 
             after = routes()
         except Unroutable:
             after = None
+        except RouteInspectionError as error:
+            return verdict(False, str(error), transient=not mismatch)
         if before != after:
             return verdict(False, "network changed during verification", transient=not mismatch)
         current = config.load()

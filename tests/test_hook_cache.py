@@ -108,18 +108,41 @@ def test_unverifiable_network_never_blocks(guard):
     assert guard.calls() == calls  # The outage is checked once, not per tool call.
 
 
+def test_route_inspection_failure_is_visible_in_check_but_silent_in_session(guard):
+    fake_ip = guard.bins / "ip"
+    fake_ip.write_text(fake_ip.read_text().replace("Network is unreachable", "Permission denied"))
+    report = subprocess.run([guard.command, "check"], capture_output=True, text=True)
+    assert report.returncode == 2 and "IPv6 route lookup failed" in report.stdout
+    hook = guard.hook("PreToolUse")
+    assert (hook.returncode, hook.stdout, hook.stderr) == (0, "", "")
+
+    quarantine = Mock(active=False)
+    quarantine.finish_if_exited.return_value = False
+    killer = Mock()
+    assert monitor.tick(
+        {APP.executable},
+        scanner=lambda *_: [APP],
+        checker=checker.check,
+        killer=killer,
+        quarantine=quarantine,
+        connectivity=monitor.Connectivity(),
+    ) == [APP]
+    quarantine.engage.assert_not_called()
+    killer.assert_not_called()
+
+
 def test_denial_stops_the_turn_without_telling_the_model(guard):
     (guard.bins / "FAKE_COUNTRY").write_text("FR")
     tool = guard.hook("PreToolUse")
     assert tool.returncode == 0 and not tool.stderr
     response = json.loads(tool.stdout)
-    # A tool denial reason would be fed to the model; a stop reason is shown to the user only.
-    assert set(response) == {"continue", "stopReason"} and response["continue"] is False
-    assert "detected FR" in response["stopReason"]
-    assert "back in GB" in response["stopReason"]
-    prompt = guard.hook("UserPromptSubmit")
-    assert prompt.returncode == 2 and not prompt.stdout
-    assert "detected FR" in prompt.stderr
+    assert response == {
+        "continue": False,
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"},
+    }
+    for event in ("UserPromptSubmit", "UserPromptExpansion", None):
+        prompt = guard.hook(event)
+        assert (prompt.returncode, prompt.stdout, prompt.stderr) == (2, "", "")
     (guard.bins / "FAKE_COUNTRY").write_text("GB")
     assert guard.hook("UserPromptSubmit").returncode == 0  # A denial is never reused.
 
@@ -134,12 +157,13 @@ def test_monitor_publishes_until_the_next_check_and_clears_on_route_change(isola
         os.utime(source, (1, 1))
     share = monitor._sharer(isolated, 15)
     share(ALLOWED)
-    kind, _message, _written, expires = verdict_cache.read(isolated)
+    kind, _written, expires = verdict_cache.read(isolated)
     assert kind == "allow"
     assert expires >= time.time() + 15 + verdict_cache.MONITOR_SLACK_SECONDS - 2
     share(MISMATCH)
-    kind, message, _written, expires = verdict_cache.read(isolated)
-    assert kind == "deny" and "detected FR" in message and expires <= time.time()
+    kind, _written, expires = verdict_cache.read(isolated)
+    assert kind == "deny" and expires <= time.time()
+    assert isolated.verdict.read_text().split() == [str(expires), "deny"]
 
     calls = []
     connectivity = monitor.Connectivity(routes=lambda: SimpleNamespace(fingerprint="new"))
@@ -148,8 +172,6 @@ def test_monitor_publishes_until_the_next_check_and_clears_on_route_change(isola
         {"/opt/claude"},
         checker=lambda: ALLOWED,
         scanner=lambda binaries, previous: [APP],
-        pauser=lambda found, binaries=(): [],
-        resumer=lambda paused: None,
         killer=Mock(),
         notifier=Mock(),
         connectivity=connectivity,
@@ -209,7 +231,7 @@ def test_missing_policy_invalidates_both_cache_paths(guard):
     assert verdict_cache.read(guard.paths) is None
     result = guard.hook("UserPromptSubmit")
     assert result.returncode == 2
-    assert "configuration is missing" in result.stderr
+    assert not result.stdout and not result.stderr
 
 
 def test_general_egress_alone_cannot_verify_claude(isolated, monkeypatch):

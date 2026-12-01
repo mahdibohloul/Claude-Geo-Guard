@@ -205,9 +205,15 @@ def test_provider_execution_failure_is_safe(monkeypatch, error, label):
 
 
 @pytest.mark.parametrize(
-    "extra", [[], [{"dst": "default", "dev": "tun0"}], [{"dst": "2000::/3", "dev": "tun0"}]]
+    "extra, ambiguous",
+    [
+        ([], False),
+        ([{"dst": "fd9c:c172:d7c1:1f00::/64", "dev": "wlan0"}], False),
+        ([{"dst": "default", "dev": "tun0"}], True),
+        ([{"dst": "2000::/3", "dev": "tun0"}], True),
+    ],
 )
-def test_linux_ipv6_host_unreachable_with_vpn_default(monkeypatch, extra):
+def test_linux_ipv6_host_unreachable_with_vpn_default(monkeypatch, extra, ambiguous):
     table = [{"type": "unreachable", "dst": "default"}, {"dst": "fe80::/64", "dev": "eth0"}] + extra
 
     def run(args, **kwargs):
@@ -217,9 +223,10 @@ def test_linux_ipv6_host_unreachable_with_vpn_default(monkeypatch, extra):
         return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    if extra:
-        with pytest.raises(RuntimeError, match="IPv6 route lookup failed"):
-            snapshot()
+    if ambiguous:
+        result = check(routes=snapshot, environ={})
+        assert not result.allowed and result.transient
+        assert result.reason == "IPv6 route lookup failed: No route to host"
     else:
         assert snapshot().families == (4,)
 

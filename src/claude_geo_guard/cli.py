@@ -241,18 +241,24 @@ def main(argv=None):
                 return 0
             logging.getLogger("claude-geo-guard").addHandler(logging.NullHandler())
             # An unverifiable network carries no evidence of a mismatch: never block on it.
-            kind, message = verdict_cache.current(paths, check)
-            if kind != "deny":
+            if verdict_cache.current(paths, check) != "deny":
                 return 0
             if event is None:
                 event = _hook_input()
             if event is not None and event.get("hook_event_name") == "PreToolUse":
-                # Ends the turn. Unlike a tool denial, the reason is shown to the
-                # user only and never becomes part of the conversation.
-                print(json.dumps({"continue": False, "stopReason": message}))
+                # Claude retains hook reasons when a conversation continues.
+                print(
+                    json.dumps(
+                        {
+                            "continue": False,
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "deny",
+                            },
+                        }
+                    )
+                )
                 return 0
-            # Prompt hooks block the message and show this only to the user.
-            print(message, file=sys.stderr)
             return 2
         if args.command == "check":
             verdict = check()
@@ -371,6 +377,8 @@ def main(argv=None):
                 cli_launcher.launch(paths, forwarded, manifest.get("claude_binary"))
         return 0
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if args.command == "hook":
+            return 2
         label = {
             "code": "Claude Geo Guard blocked CLI launch",
             "install": "Claude Geo Guard installation failed; nothing was changed",
@@ -388,7 +396,8 @@ def main(argv=None):
             )
         return 2
     except (EOFError, KeyboardInterrupt):
-        print("Installation or command canceled.", file=sys.stderr)
+        if args.command != "hook":
+            print("Installation or command canceled.", file=sys.stderr)
         return 2
 
 

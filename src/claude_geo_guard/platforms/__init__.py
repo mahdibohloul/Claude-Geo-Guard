@@ -6,6 +6,10 @@ class Unroutable(RuntimeError):
     """Public destinations are deliberately unreachable, e.g. a VPN kill switch."""
 
 
+class RouteInspectionError(RuntimeError):
+    """A route probe was inconclusive. Its message is safe to display."""
+
+
 def backend(name):
     systems = {"linux": "linux", "darwin": "macos"}
     if sys.platform not in systems:
