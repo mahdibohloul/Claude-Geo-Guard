@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import time
 
 from .platforms import backend
@@ -51,6 +52,7 @@ class Quarantine:
         self.helpers = set()
         self.frozen = {}
         self.escalated = False
+        self.socket_error = False
 
     def _clear(self):
         self._reset()
@@ -133,7 +135,15 @@ class Quarantine:
             running = [
                 p for p in self.adapter.expand(self.targets) if (p.pid, p.start) not in self.frozen
             ]
-            if self.adapter.connected(running):
+            try:
+                connected = self.adapter.connected(running)
+                self.socket_error = False
+            except OSError as error:
+                if not self.socket_error:
+                    _log("runtime_socket_inspection_failed", error_type=type(error).__name__)
+                self.socket_error = True
+                connected = False  # Workers remain paused; retry next active maintenance pass.
+            if connected:
                 self.escalated = True
                 _log("runtime_pause_escalated", reason="a window process opened a connection")
                 if announce:
@@ -195,7 +205,14 @@ class Quarantine:
         identities = [[p.pid, p.start] for p in self.frozen.values()]
         try:
             atomic_write(
-                self.state, json_bytes({"frozen": identities, "helpers": sorted(self.helpers)})
+                self.state,
+                json_bytes(
+                    {
+                        "frozen": identities,
+                        "helpers": sorted(self.helpers),
+                        "since": time.time() - (time.monotonic() - self.since),
+                    }
+                ),
             )
         except OSError as error:
             _log("pause_state_unwritable", error_type=type(error).__name__)
@@ -204,19 +221,30 @@ class Quarantine:
         """Take over processes a crashed monitor left frozen; the next check decides."""
         try:
             saved = json.loads(read(self.state) or b"{}")
-            self.helpers = {tuple(key) for key in saved.get("helpers", [])}
+
+            def identity(pid, start):
+                return pid, tuple(start) if isinstance(start, list) else start
+
+            self.helpers = {identity(*key) for key in saved.get("helpers", [])}
             identities = saved.get("frozen", [])
             frozen = [
                 p
                 for pid, start in identities
-                if (p := self.adapter.inspect(pid)) is not None and p.start == start
+                if (p := self.adapter.inspect(pid)) is not None
+                and p.start == identity(pid, start)[1]
             ]
         except (OSError, ValueError, TypeError, AttributeError):
             frozen = []
         if not frozen:
             self._clear()
             return
-        self.since = time.monotonic()
+        since = saved.get("since")
+        elapsed = (
+            max(0, time.time() - since)
+            if type(since) in (int, float) and math.isfinite(since)
+            else 0
+        )
+        self.since = time.monotonic() - elapsed
         self.binaries = frozenset(binaries)
         self.targets = list(frozen)
         self.frozen = {(p.pid, p.start): p for p in frozen}

@@ -18,7 +18,6 @@ from . import (
     releases,
     reports,
     shell,
-    verdict_cache,
 )
 from .checker import check
 from .platforms import backend
@@ -167,12 +166,16 @@ def parser():
     install.add_argument(
         "--grace",
         type=float,
-        help="termination grace seconds, 0..30 (default 5; retained on reinstall)",
+        help="legacy grace setting, 0..30 (retained for compatibility; ignored by runtime)",
     )
     sub.add_parser("uninstall")
     mon = sub.add_parser("monitor")
     mon.add_argument("--interval", type=float, help="override config interval for this invocation")
-    mon.add_argument("--grace", type=float, help="override config grace for this invocation")
+    mon.add_argument(
+        "--grace",
+        type=float,
+        help="legacy compatibility option; runtime pause/closure ignores grace",
+    )
     mon.add_argument(
         "--pause-limit",
         type=float,
@@ -237,29 +240,11 @@ def main(argv=None):
             if response is not None:
                 print(json.dumps(response))
                 return 0
-            if not config.load(paths)["enabled"]:
-                return 0
             logging.getLogger("claude-geo-guard").addHandler(logging.NullHandler())
-            # An unverifiable network carries no evidence of a mismatch: never block on it.
-            if verdict_cache.current(paths, check) != "deny":
-                return 0
-            if event is None:
-                event = _hook_input()
-            if event is not None and event.get("hook_event_name") == "PreToolUse":
-                # Claude retains hook reasons when a conversation continues.
-                print(
-                    json.dumps(
-                        {
-                            "continue": False,
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "permissionDecision": "deny",
-                            },
-                        }
-                    )
-                )
-                return 0
-            return 2
+            from .hook_wait import wait
+
+            wait(paths, check)
+            return 0
         if args.command == "check":
             verdict = check()
             result = verdict.as_dict()

@@ -34,3 +34,9 @@ The ifconfig.io documentation and a read-only request confirmed its all.json end
 - Remote/SSH/cloud sessions, nonnative launchers, or strict network enforcement.
 
 Before a public production-support claim, run the CI matrix and [manual acceptance checklist](desktop-testing.md) on the intended supported desktops. Kernel network isolation remains explicitly deferred. This record describes performed checks, not certification or a guarantee against bypasses.
+
+## Silent hook waits
+
+`tests/test_hook_wait.py` covers the failure latch, parallel probe counts, hook-local proxies, policy repair/disable, private wake channel, idle blocking and unchanged-route verification hints. `tests/test_hook_cache.py` exercises installed wrappers and all three events pending beyond 30 seconds, with exactly one continuation per disposable host. These are fake-host results; actual Claude host behavior and bundled Desktop versions are not certified by them. `tests/test_installer.py` covers recorded legacy handler migration, edited-handler conflicts and uninstall.
+
+`tests/test_macos.py` includes native disposable pause/resume checks plus mocked Darwin role, socket, signal identity and JSON recovery checks. On Linux the native tests are skipped. Pause/resume is the runtime policy on macOS as well as Linux. A Linux test run cannot certify Darwin signals: use a disposable macOS runner for native containment, escalation, shutdown, surviving-helper and restart scenarios. `grace` is retained only for config compatibility.

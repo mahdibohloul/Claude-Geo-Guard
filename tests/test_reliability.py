@@ -1,5 +1,7 @@
 """Regressions for docs/plans/ubuntu-runtime-reliability.md."""
 
+from test_integration import assert_hook_pending
+
 import os
 import shutil
 import subprocess
@@ -63,6 +65,12 @@ def stop_after(cycles, between=None):
         def poke(self):
             pass
 
+        def verify(self):
+            pass
+
+        def verification_due(self):
+            return False
+
         def sleep(self, seconds):
             self.stop.wait(seconds)
             return False
@@ -90,14 +98,14 @@ def test_installed_hook_ignores_caller_xdg_roots(environment, tmp_path):
     def hook():
         return subprocess.run([guard, "hook"], capture_output=True, text=True, env=env)
 
-    assert hook().returncode == 2  # Provider reports GB; the installed policy is DE.
+    assert_hook_pending(guard, env=env)  # The installed policy is DE.
     (environment["bins"] / "FAKE_COUNTRY").write_text("DE")
+    paths.verdict.unlink(missing_ok=True)
     assert hook().returncode == 0
     atomic_write(paths.guard_config, json_bytes(dict(config.load(paths), allowed_ips=["8.8.8.8"])))
-    assert hook().returncode == 2  # An atomic edit applies at the next check.
+    assert_hook_pending(guard, env=env)  # An atomic edit applies at the next check.
     paths.guard_config.unlink()
-    denied = hook()
-    assert denied.returncode == 2 and not denied.stdout and not denied.stderr
+    assert_hook_pending(guard, env=env)
     assert not elsewhere.exists()
 
 

@@ -25,7 +25,7 @@ After installation, the guard checks how a fresh interactive Zsh or Bash resolve
 
 ## macOS Desktop
 
-Install from a logged-in graphical session with Claude.app in /Applications or ~/Applications. For a different location, use `./install.sh --desktop-app "/absolute/path/to/Claude.app"`. Open ~/Applications/Claude Guard.app for pre-launch checks and pin it to the Dock. Rerun installation after updating Claude. Preferences, wrappers and backups are under ~/Library/Application Support/claude-geo-guard. The monitor runs as a user LaunchAgent. Use `--skip-desktop` to install only the CLI and hooks.
+Install from a logged-in graphical session with Claude.app in /Applications or ~/Applications. For a different location, use `./install.sh --desktop-app "/absolute/path/to/Claude.app"`. Open ~/Applications/Claude Guard.app for pre-launch checks and pin it to the Dock. Rerun installation after updating Claude. Preferences, wrappers and backups are under ~/Library/Application Support/claude-geo-guard. The monitor runs as a user LaunchAgent. Confirmed failures pause network workers while the window remains usable; a passing check resumes them, and ten unresolved minutes closes Claude. Pause/resume is the only macOS runtime policy. Setup checks that the system `ps` and `lsof` tools needed for role and socket inspection are available. Use `--skip-desktop` to install only the CLI and hooks.
 
 ## Linux prerequisites and paths
 

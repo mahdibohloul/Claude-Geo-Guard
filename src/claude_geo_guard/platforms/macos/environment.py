@@ -12,6 +12,8 @@ def preflight(*, skip_desktop, desktop_app):
             "/usr/bin/codesign",
             "/bin/launchctl",
             "/usr/bin/open",
+            "/bin/ps",
+            "/usr/sbin/lsof",
         ]
     for command in commands:
         if not shutil.which(command):

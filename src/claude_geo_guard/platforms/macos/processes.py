@@ -5,6 +5,9 @@ import os
 import signal
 import struct
 import time
+import ipaddress
+import re
+import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -91,16 +94,108 @@ def send(p, sig):
     if current and (current.start, current.executable) == (p.start, p.executable):
         try:
             os.kill(p.pid, sig)
+            return True
         except ProcessLookupError:
             pass
+    return False
+
+
+def expand(processes):
+    return scan(frozenset(), processes)
+
+
+def interface(process, binaries):
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-ww", "-p", str(process.pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False  # Unknown workers cannot be left sending during a confirmed failure.
+    if result.returncode:
+        return False
+    options = dict(re.findall(r"--([\w-]+)=([^\s]+)", result.stdout))
+    kind = options.get("type")
+    if process.executable in binaries:
+        return kind in {None, "renderer", "gpu-process"}
+    # Helpers in the registered app bundle draw its window; embedded Code and
+    # unrecognized helpers remain paused. Network utilities never count as UI.
+    bundles = {
+        binary.split("/Contents/MacOS/")[0] for binary in binaries if "/Contents/MacOS/" in binary
+    }
+    return kind in {"renderer", "gpu-process"} and any(
+        process.executable.startswith(bundle + "/Contents/Frameworks/") for bundle in bundles
+    )
+
+
+def pause(processes, binaries=frozenset()):
+    return [p for p in expand(processes) if not interface(p, binaries) and send(p, signal.SIGSTOP)]
+
+
+def resume(processes):
+    for process in processes:
+        send(process, signal.SIGCONT)
+
+
+def connected(processes):
+    found = []
+    for process in processes:
+        current = inspect(process.pid)
+        if current != process:
+            continue
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/lsof", "-nP", "-a", "-p", str(process.pid), "-i", "-F", "nT"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+        except subprocess.SubprocessError as error:
+            raise OSError("socket inspection timed out") from error
+        if result.stderr or result.returncode not in {0, 1}:
+            raise OSError("socket inspection unavailable")
+        for line in result.stdout.splitlines():
+            if not line.startswith("n") or "->" not in line:
+                continue
+            remote = line.split("->", 1)[1].rsplit(":", 1)[0].strip("[]")
+            try:
+                address = ipaddress.ip_address(remote.split("%", 1)[0])
+            except ValueError:
+                raise OSError("unrecognized socket address")
+            address = getattr(address, "ipv4_mapped", None) or address
+            if not (address.is_loopback or address.is_unspecified or address.is_link_local):
+                found.append(process)
+                break
+    return found
+
+
+def halt(processes, timeout=2):
+    stopped = {}
+    pending = list(processes)
+    for _ in range(20):
+        fresh = [p for p in pending if (p.pid, p.start) not in stopped]
+        if not fresh:
+            break
+        for process in fresh:
+            if send(process, signal.SIGSTOP):
+                stopped[process.pid, process.start] = process
+        pending = expand(list(stopped.values()))
+    for process in stopped.values():
+        send(process, signal.SIGKILL)
+    deadline = time.monotonic() + timeout
+    while True:
+        survivors = [
+            p
+            for p in stopped.values()
+            if (now := inspect(p.pid)) is not None and now.start == p.start
+        ]
+        if not survivors or time.monotonic() >= deadline:
+            return survivors
+        time.sleep(0.02)
 
 
 def terminate(processes, grace=5, stop=None):
-    for p in processes:
-        send(p, signal.SIGTERM)
-    if stop:
-        stop.wait(grace)
-    else:
-        time.sleep(grace)
-    for p in processes:
-        send(p, signal.SIGKILL)
+    """Compatibility entry point: stop traffic before closing; never run a grace period."""
+    return halt(processes)

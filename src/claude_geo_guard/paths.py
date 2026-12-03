@@ -86,3 +86,11 @@ class Paths:
         if self.runtime is None:
             return self.manifest.parent / "verdict"
         return self.runtime / "claude-geo-guard/verdict"
+
+    @property
+    def hook_wake(self):
+        return self.manifest.parent / "hook-wake"
+
+    @property
+    def verdict_hold(self):
+        return self.verdict.with_name("verdict.hold")

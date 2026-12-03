@@ -1,8 +1,9 @@
 """The latest connection verdict, shared by the monitor and concurrent hooks.
 
 One line that the hook wrapper reads without starting Python:
-"<expiry epoch seconds> <allow|unverified|deny>". A denial is never
-reused later; it only answers hooks that were already waiting for that check.
+"<expiry epoch seconds> <allow|unverified|deny>". Confirmed failures remain
+latched until a passing check. Transient results cannot clear an active
+incident, including across monitor restarts.
 """
 
 import os
@@ -30,7 +31,14 @@ def state(verdict):
 
 def store(paths, verdict, seconds):
     kind = state(verdict)
-    expires = int(time.time()) + (0 if kind == "deny" else seconds)
+    if kind == "deny":
+        if not paths.verdict_hold.exists():
+            _write(paths.verdict_hold, "hold\n")
+    elif kind == "allow":
+        paths.verdict_hold.unlink(missing_ok=True)
+    elif paths.verdict_hold.exists():
+        kind = "deny"
+    expires = int(time.time()) + seconds
     _write(paths.verdict, f"{expires} {kind}\n")
 
 
@@ -39,6 +47,17 @@ def clear(paths):
         paths.verdict.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def disabled(paths):
+    """An explicit disable ends the incident, including after a later re-enable."""
+    with lock(paths.verdict.with_name("verdict.lock")):
+        # Revalidate after waiting for a potentially slow concurrent check.
+        from . import config
+
+        if not config.load(paths)["enabled"]:
+            clear(paths)
+            paths.verdict_hold.unlink(missing_ok=True)
 
 
 def _write(path, text):
@@ -75,6 +94,8 @@ def read(paths):
         return None
     if kind not in STATES:
         return None
+    if paths.verdict_hold.exists():
+        kind = "deny"
     return Entry(kind, info.st_mtime, expires)
 
 
@@ -83,7 +104,7 @@ def current(paths, checker, environ=None):
     env = os.environ if environ is None else environ
     if any(env.get(name) for name in PROXIES):
         verdict = checker()  # Denied locally from this process's environment, no request.
-        return state(verdict)
+        return "deny" if paths.verdict_hold.exists() else state(verdict)
     entry = read(paths)
     if entry is not None and entry.expires > time.time():
         return entry.state
@@ -97,4 +118,4 @@ def current(paths, checker, environ=None):
             store(paths, verdict, HOOK_SECONDS)
         except OSError:
             pass
-        return state(verdict)
+        return "deny" if paths.verdict_hold.exists() else state(verdict)

@@ -12,6 +12,7 @@ from .platforms import backend
 from .platforms import Unroutable, scan, snapshot, terminate, watch
 from .quarantine import LIMIT_SECONDS, MAINTAIN_SECONDS, Quarantine
 from .storage import lock
+from .hook_wake import Listener
 
 LOG = logging.getLogger("claude-geo-guard")
 
@@ -168,7 +169,7 @@ def tick(
         processes = scanner(binaries, processes)
         if quarantine.finish_if_exited(processes):
             return []
-    if share is not None:
+    if share is not None and (verdict.allowed or verdict.transient):
         share(verdict)
     LOG.info(
         json.dumps(
@@ -215,6 +216,8 @@ def tick(
                 pass  # An unreadable configuration still fails closed.
         if quarantine is not None:
             quarantine.engage(processes, binaries, verdict)
+            if share is not None:
+                share(verdict)  # Contain traffic before waiting for a hook's cache lock.
             return processes
         LOG.warning(
             json.dumps(
@@ -232,6 +235,8 @@ def tick(
         notifier(verdict)
         killer(processes, grace=grace, stop=stop)
         LOG.warning(json.dumps({"event": "runtime_stop_finished", "process_count": len(processes)}))
+        if share is not None:
+            share(verdict)
         return processes
     return processes
 
@@ -290,20 +295,36 @@ class Wake:
         self.stop = threading.Event()
         self._event = threading.Event()
         self._changed = False
+        self._verification = threading.Event()
+        self._lock = threading.Lock()
+
+    def verify(self):
+        with self._lock:
+            self._verification.set()
+            self._changed = True
+            self._event.set()
+
+    def verification_due(self):
+        with self._lock:
+            due = self._verification.is_set()
+            self._verification.clear()
+            return due
 
     def halt(self, *_):
         self.stop.set()
         self._event.set()
 
     def poke(self):
-        self._changed = True
-        self._event.set()
+        with self._lock:
+            self._changed = True
+            self._event.set()
 
     def sleep(self, seconds):
         """Returns True when a network change, not the timeout, ended the sleep."""
         self._event.wait(seconds)
-        self._event.clear()
-        changed, self._changed = self._changed, False
+        with self._lock:
+            self._event.clear()
+            changed, self._changed = self._changed, False
         return changed and not self.stop.is_set()
 
 
@@ -358,7 +379,10 @@ def _sharer(paths, interval):
             if verdict is None:
                 verdict_cache.clear(paths)
             else:
-                verdict_cache.store(paths, verdict, interval + verdict_cache.MONITOR_SLACK_SECONDS)
+                with lock(paths.verdict.with_name("verdict.lock")):
+                    verdict_cache.store(
+                        paths, verdict, interval + verdict_cache.MONITOR_SLACK_SECONDS
+                    )
         except OSError as error:
             _log("verdict_unwritable", logging.WARNING, error_type=type(error).__name__)
 
@@ -393,21 +417,22 @@ def run(paths, interval=None, grace=None, pause_limit=None):
     alerts = RuntimeAlerts(stop)
     routes = RouteWatch(wake.poke)
     quarantine = None
+    hints = None
 
     try:
         with lock(paths.manifest.parent / "monitor.lock"):
+            hints = Listener(paths, wake.verify)
             coverage = Coverage(paths)
             announce = _announcer()
             connectivity = Connectivity(announce=announce)
-            if hasattr(adapter, "halt"):
-                quarantine = Quarantine(
-                    paths.manifest.parent / "paused.json",
-                    announce,
-                    adapter,
-                    LIMIT_SECONDS if pause_limit is None else pause_limit,
-                )
-                coverage.refresh()
-                quarantine.recover(coverage.binaries)
+            quarantine = Quarantine(
+                paths.manifest.parent / "paused.json",
+                announce,
+                adapter,
+                LIMIT_SECONDS if pause_limit is None else pause_limit,
+            )
+            coverage.refresh()
+            quarantine.recover(coverage.binaries)
             previous, state = [], ()
             network_event, deadline = False, 0.0
             while not stop.is_set():
@@ -447,7 +472,7 @@ def run(paths, interval=None, grace=None, pause_limit=None):
                     notifier=alerts,
                     checker=checker,
                     connectivity=connectivity,
-                    check_due=not network_event,
+                    check_due=wake.verification_due() or not network_event,
                     quarantine=quarantine,
                     share=_sharer(paths, cycle_interval),
                 )
@@ -467,6 +492,8 @@ def run(paths, interval=None, grace=None, pause_limit=None):
             quarantine.release("monitor stopped", announce=False)
         verdict_cache.clear(paths)
         routes.close()
+        if hints is not None:
+            hints.close()
         health.withdraw(paths)
         alerts.close()
 

@@ -1,3 +1,4 @@
+from test_integration import assert_hook_pending
 import json
 import logging
 import subprocess
@@ -145,13 +146,13 @@ def test_direct_edit_changes_installed_check_and_hook(environment, monkeypatch):
     installer.install(paths, installer.preflight(paths))
     guard = str(paths.bin / "claude-geo-guard")
     (environment["bins"] / "FAKE_COUNTRY").write_text("DE")
-    assert subprocess.run([guard, "hook"], capture_output=True).returncode == 2
+    assert_hook_pending(guard)
     save(paths, allowed_country="DE")
     for command in ("check", "hook"):
         result = subprocess.run([guard, command], capture_output=True)
         assert result.returncode == 0, result.stderr
     atomic_write(paths.guard_config, b"{")
-    assert subprocess.run([guard, "hook"], capture_output=True).returncode == 2
+    assert_hook_pending(guard)
     installer.uninstall(paths)
     assert paths.guard_config.read_bytes() == b"{"  # Even malformed user edits are retained.
 
@@ -196,6 +197,12 @@ def test_monitor_reloads_manual_edits_and_fails_closed(
 
         def poke(self):
             pass
+
+        def verify(self):
+            pass
+
+        def verification_due(self):
+            return False
 
         def sleep(self, seconds):
             self.stop.wait(seconds)

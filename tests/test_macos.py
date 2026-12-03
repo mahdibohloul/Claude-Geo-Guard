@@ -260,3 +260,265 @@ def test_launchagent_stop_waits_until_job_is_unregistered(monkeypatch):
 
     launchctl.assert_called_once_with("bootout", service.domain() + "/" + service.LABEL)
     delay.assert_called_once_with(0.1)
+
+
+def test_darwin_signals_revalidate_same_user_identity(monkeypatch):
+    import signal
+    from claude_geo_guard.platforms.macos import processes
+
+    original = processes.Process(42, (1, 2), 1, "/fake/Claude")
+    kill = Mock()
+    monkeypatch.setattr(processes.os, "kill", kill)
+    monkeypatch.setattr(
+        processes, "inspect", lambda _: processes.Process(42, (2, 3), 1, "/fake/Claude")
+    )
+    assert not processes.send(original, signal.SIGSTOP)
+    kill.assert_not_called()
+    monkeypatch.setattr(processes, "inspect", lambda _: original)
+    assert processes.send(original, signal.SIGCONT)
+    kill.assert_called_once_with(42, signal.SIGCONT)
+
+
+@pytest.mark.parametrize(
+    "kind,keep", [(None, True), ("renderer", True), ("gpu-process", True), ("utility", False)]
+)
+def test_darwin_pause_roles(monkeypatch, kind, keep):
+    from claude_geo_guard.platforms.macos import processes
+
+    app = processes.Process(42, (1, 2), 1, "/fake/Claude.app/Contents/MacOS/Claude")
+    output = app.executable + (" --type=" + kind if kind else "")
+    monkeypatch.setattr(
+        processes.subprocess, "run", Mock(return_value=CompletedProcess([], 0, output, ""))
+    )
+    monkeypatch.setattr(processes, "expand", lambda ps: ps)
+    send = Mock(return_value=True)
+    monkeypatch.setattr(processes, "send", send)
+    assert processes.pause([app], {app.executable}) == ([] if keep else [app])
+    assert send.call_count == int(not keep)
+
+
+@pytest.mark.parametrize(
+    "remote,connected",
+    [
+        ("127.0.0.1:80", False),
+        ("[::1]:80", False),
+        ("192.0.2.1:443", True),
+        ("[::ffff:127.0.0.1]:80", False),
+    ],
+)
+def test_darwin_socket_selection(monkeypatch, remote, connected):
+    from claude_geo_guard.platforms.macos import processes
+
+    app = processes.Process(42, (1, 2), 1, "/fake/Claude")
+    monkeypatch.setattr(processes, "inspect", lambda _: app)
+    monkeypatch.setattr(
+        processes.subprocess,
+        "run",
+        Mock(
+            return_value=CompletedProcess(
+                [], 0, "n127.0.0.1:1234->" + remote + "\nTST=ESTABLISHED\n", ""
+            )
+        ),
+    )
+    assert bool(processes.connected([app])) is connected
+    processes.subprocess.run.return_value = CompletedProcess([], 1, "", "permission denied")
+    with pytest.raises(OSError, match="unavailable"):
+        processes.connected([app])
+
+
+def test_darwin_pause_recovery_normalizes_persisted_start_times(isolated):
+    from claude_geo_guard.platforms.macos import processes
+    from claude_geo_guard.quarantine import Quarantine
+
+    app = processes.Process(42, (1, 2), 1, "/fake/Claude")
+    helper = processes.Process(43, (2, 3), 42, "/fake/helper")
+    adapter = Mock()
+    adapter.pause.return_value = [helper]
+    adapter.expand.return_value = [app, helper]
+    adapter.connected.return_value = []
+    adapter.inspect.side_effect = lambda pid: {42: app, 43: helper}.get(pid)
+    first = Quarantine(isolated.state / "paused.json", adapter=adapter)
+    first.engage([app, helper], {app.executable}, Verdict(False, "mismatch", {}, "GB"))
+    first.since -= first.limit + 1
+    first._save()
+    second = Quarantine(first.state, adapter=adapter)
+    second.recover({app.executable})
+    assert second.active and list(second.frozen.values()) == [helper]
+    assert second.expired()  # A restart cannot extend an unresolved pause indefinitely.
+    assert (helper.pid, helper.start) in second.helpers
+    second.release("verified")
+    adapter.resume.assert_called_once_with([helper])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires disposable native Darwin processes")
+def test_native_disposable_pause_resume(isolated, tmp_path):
+    import subprocess
+    import time
+    from claude_geo_guard.platforms.macos import processes
+    from claude_geo_guard.quarantine import Quarantine
+
+    # Every process runs a newly compiled stand-in; no installed application is inspected.
+    fake = tmp_path / "fake-claude"
+    source = r"""
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    for (int n = 0; ; n++) {
+        FILE *f = fopen(argv[argc - 1], "w");
+        if (f) { fprintf(f, "%d", n); fclose(f); }
+        usleep(20000);
+    }
+}
+"""
+    subprocess.run(
+        ["/usr/bin/cc", "-x", "c", "-", "-o", str(fake)],
+        input=source,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    children = []
+    try:
+        for name, args in [
+            ("main", []),
+            ("renderer", ["--type=renderer"]),
+            ("gpu", ["--type=gpu-process"]),
+            ("network", ["--type=utility"]),
+            ("control", []),
+        ]:
+            beat = tmp_path / name
+            children.append((name, subprocess.Popen([fake, *args, beat]), beat))
+        deadline = time.monotonic() + 5
+        while not all(beat.exists() for _, _, beat in children):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        selected = [
+            processes.inspect(child.pid) for name, child, _ in children if name != "control"
+        ]
+        # Do not scan by the common executable: the unrelated control must survive.
+        adapter = Mock(wraps=processes)
+        adapter.scan = lambda *_: selected
+        adapter.expand = lambda ps: ps
+        held = Quarantine(isolated.state / "native-paused.json", adapter=adapter)
+        held.engage(selected, {str(fake)}, Verdict(False, "mismatch", {}, "GB"))
+        before = {name: beat.read_text() for name, _, beat in children}
+        time.sleep(0.2)
+        after = {name: beat.read_text() for name, _, beat in children}
+        assert before["network"] == after["network"]
+        assert all(before[name] != after[name] for name in ("main", "renderer", "gpu", "control"))
+        held.release("verified")
+        time.sleep(0.1)
+        assert (
+            next(beat for name, _, beat in children if name == "network").read_text()
+            != after["network"]
+        )
+        assert all(child.poll() is None for _, child, _ in children)
+    finally:
+        for _, child, _ in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=3)
+
+
+def test_socket_inspection_failure_reports_once_and_retries_only_while_paused(caplog):
+    from claude_geo_guard.platforms.macos import processes
+    from claude_geo_guard.quarantine import Quarantine
+
+    app = processes.Process(42, (1, 2), 1, "/fake/Claude")
+    helper = processes.Process(43, (2, 3), 42, "/fake/helper")
+    adapter = Mock()
+    adapter.scan.return_value = [app, helper]
+    adapter.expand.return_value = [app, helper]
+    adapter.pause.return_value = [helper]
+    adapter.connected.side_effect = [
+        OSError("unavailable"),
+        OSError("unavailable"),
+        [],
+        OSError("unavailable"),
+    ]
+    held = Quarantine(adapter=adapter)
+    held.maintain()
+    adapter.connected.assert_not_called()
+    held.engage([app, helper], {app.executable}, Verdict(False, "mismatch", {}, "GB"))
+    held.maintain()
+    assert caplog.text.count("runtime_socket_inspection_failed") == 1
+    assert held.active and not held.escalated
+    held.maintain()  # Successful inspection ends the error state.
+    held.maintain()
+    assert caplog.text.count("runtime_socket_inspection_failed") == 2
+    assert adapter.connected.call_count == 4
+    held.release("verified", announce=False)
+    held.maintain()
+    assert adapter.connected.call_count == 4
+
+
+def test_macos_monitor_always_pauses_and_resumes(isolated, monkeypatch):
+    from types import SimpleNamespace
+    from claude_geo_guard import config, monitor
+    from claude_geo_guard.platforms.macos import processes
+    from claude_geo_guard.storage import atomic_write, json_bytes
+
+    atomic_write(isolated.guard_config, json_bytes(config.DEFAULTS))
+    app = processes.Process(42, (1, 2), 1, "/disposable/Claude")
+    worker = processes.Process(43, (2, 3), 42, "/disposable/helper")
+    adapter = Mock()
+    adapter.inspect.side_effect = lambda pid: {42: app, 43: worker}.get(pid)
+    adapter.scan.return_value = [app, worker]
+    adapter.pause.return_value = [worker]
+    adapter.expand.return_value = [app, worker]
+    adapter.connected.return_value = []
+    monkeypatch.setattr(monitor, "backend", lambda _: adapter)
+    monkeypatch.setattr(
+        monitor,
+        "Coverage",
+        lambda _: SimpleNamespace(binaries={app.executable}, refresh=lambda: None),
+    )
+    monkeypatch.setattr(monitor, "RouteWatch", Mock())
+    monkeypatch.setattr(monitor, "_announcer", lambda: Mock())
+    monkeypatch.setattr(monitor.signal, "signal", Mock())
+    verdicts = [
+        Verdict(False, "mismatch", {4: "FR"}, "GB"),
+        Verdict(True, "verified", {4: "GB"}, "GB"),
+    ]
+    checker = Mock(side_effect=verdicts)
+    monkeypatch.setattr(monitor, "check", checker)
+    original_tick = monitor.tick
+    monkeypatch.setattr(
+        monitor,
+        "tick",
+        lambda *args, **kwargs: original_tick(
+            *args, **dict(kwargs, scanner=lambda *_: [app, worker])
+        ),
+    )
+
+    def rest(wake, *_):
+        if checker.call_count == 2:
+            wake.halt()
+        return False
+
+    monkeypatch.setattr(monitor, "_rest", rest)
+    monitor.run(isolated)
+    adapter.pause.assert_called_once()
+    adapter.resume.assert_called_once_with([worker])
+    adapter.terminate.assert_not_called()
+    adapter.halt.assert_not_called()
+
+
+def test_macos_termination_has_no_graceful_option(monkeypatch):
+    from claude_geo_guard.platforms.macos import processes
+
+    halt = Mock(return_value=[])
+    monkeypatch.setattr(processes, "halt", halt)
+    assert processes.terminate(["disposable"], grace=30) == []
+    halt.assert_called_once_with(["disposable"])
+
+
+def test_macos_desktop_requires_socket_inspection(monkeypatch):
+    monkeypatch.setattr(
+        environment.shutil,
+        "which",
+        lambda command: None if command == "/usr/sbin/lsof" else command,
+    )
+    with pytest.raises(ValueError, match="missing /usr/sbin/lsof"):
+        environment.preflight(skip_desktop=False, desktop_app=None)
+    environment.preflight(skip_desktop=True, desktop_app=None)

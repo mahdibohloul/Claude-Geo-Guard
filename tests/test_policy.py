@@ -1,3 +1,5 @@
+from test_integration import assert_hook_pending
+
 import json
 import os
 import subprocess
@@ -152,13 +154,14 @@ def test_cli_hooks_desktop_and_monitor_use_updated_policy(environment, monkeypat
     # This second tick is in the same Python process: policy must not be cached.
     monitor.tick({process.executable}, **kwargs)
     killer.assert_called_once()
+    assert_hook_pending(guard)
     for args in (
         [guard, "check"],
-        [guard, "hook"],
         [cli, "--version"],
         [guard, "desktop", "--", str(environment["desktop"]), "0"],
     ):
         assert subprocess.run(args, capture_output=True).returncode == 2
     (environment["bins"] / "FAKE_COUNTRY").write_text("FR")
+    paths.verdict.unlink(missing_ok=True)
     assert subprocess.run([guard, "hook"], capture_output=True).returncode == 0
     installer.uninstall(paths)

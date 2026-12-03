@@ -5,6 +5,7 @@ import json
 
 MARKER = "Claude Geo Guard: verifying configured egress country"
 EVENTS = ("UserPromptSubmit", "UserPromptExpansion", "PreToolUse")
+HOOK_TIMEOUT_SECONDS = 3600
 
 
 def parse(raw):
@@ -42,7 +43,7 @@ def owned_groups(command):
         "type": "command",
         "command": str(command),
         "args": ["hook"],
-        "timeout": 30,
+        "timeout": HOOK_TIMEOUT_SECONDS,
         "onFailure": "block",
         "statusMessage": MARKER,
     }
@@ -62,7 +63,7 @@ def mentions(group, command):
     )
 
 
-def merge(data, groups, command):
+def merge(data, groups, command, previous=None):
     result = copy.deepcopy(data)
     if (
         result.get("disableAllHooks")
@@ -74,6 +75,13 @@ def merge(data, groups, command):
     ):
         raise ValueError("user settings disable user hooks")
     hooks = result.setdefault("hooks", {})
+    if previous is not None:
+        # Validate the entire recorded ownership set before replacing anything.
+        remove(data, previous, command, {})
+        for event, old in previous.items():
+            current = hooks.get(event, [])
+            if old in current:
+                current[current.index(old)] = copy.deepcopy(groups[event])
     for event, current in hooks.items():
         if event not in groups and any(mentions(g, command) for g in current):
             raise ValueError(f"project hook moved to {event}; reconcile first")

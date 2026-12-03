@@ -128,7 +128,7 @@ def preflight(
         raise ValueError(
             "guard hooks exist without an ownership manifest; reconcile before installing"
         )
-    merged = settings_manager.merge(settings, groups, guard)
+    merged = settings_manager.merge(settings, groups, guard, (old or {}).get("groups"))
     if old and skip_desktop and (old["desktops"] or old.get("mac_app")):
         raise ValueError("uninstall first before changing to CLI-only mode")
     mac_app = None
@@ -311,10 +311,11 @@ def hook_fast_path(paths):
     Anything else (a denial, a stale or missing verdict, a proxy environment,
     Cursor's envelope) falls through to the full hook."""
     verdict, settings = shlex.quote(str(paths.verdict)), shlex.quote(str(paths.guard_config))
+    hold = shlex.quote(str(paths.verdict_hold))
     proxies = "".join("${" + name + "-}" for name in verdict_cache.PROXIES)
     return (
         f'if [ "${{1-}}" = hook ] && [ -z "${{CURSOR_VERSION-}}{proxies}" ] \\\n'
-        f"  && [ -f {settings} ] && [ -f /etc/hosts ] && [ {verdict} -nt {settings} ] && [ {verdict} -nt /etc/hosts ] \\\n"
+        f"  && [ ! -e {hold} ] && [ -f {settings} ] && [ -f /etc/hosts ] && [ {verdict} -nt {settings} ] && [ {verdict} -nt /etc/hosts ] \\\n"
         f"  && read -r expires state rest 2>/dev/null <{verdict} \\\n"
         '  && [ "$expires" -gt "$(date +%s)" ] 2>/dev/null; then\n'
         '  case "$state" in allow | unverified) exit 0 ;; esac\n'
@@ -658,6 +659,8 @@ def _update_setting(paths, key, value):
 
 def set_enabled(paths, enabled):
     _update_setting(paths, "enabled", enabled)
+    if not enabled:
+        verdict_cache.disabled(paths)
 
 
 def set_country(paths, country):

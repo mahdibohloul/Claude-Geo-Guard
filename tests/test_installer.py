@@ -18,6 +18,48 @@ def files(home):
     }
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_upgrade_recorded_thirty_second_handlers_in_place(environment, edited):
+    import copy
+    from claude_geo_guard import settings_manager
+    from claude_geo_guard.storage import atomic_write, json_bytes
+
+    paths = environment["paths"]
+    installer.install(paths, installer.preflight(paths, skip_desktop=True))
+    manifest = installer.load_manifest(paths)
+    original = manifest["original_settings"]
+    settings = json.loads(paths.settings.read_text())
+    for event, group in manifest["groups"].items():
+        legacy = copy.deepcopy(group)
+        legacy["hooks"][0]["timeout"] = 30
+        settings["hooks"][event] = [
+            {"hooks": [{"command": "before"}]},
+            legacy,
+            {"hooks": [{"command": "after"}]},
+        ]
+        manifest["groups"][event] = copy.deepcopy(legacy)
+    if edited:
+        settings["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] = 31
+    atomic_write(paths.settings, json_bytes(settings))
+    atomic_write(paths.manifest, json_bytes(manifest))
+    if edited:
+        with pytest.raises(ValueError, match="edited or combined"):
+            installer.preflight(paths, skip_desktop=True)
+        assert json.loads(paths.settings.read_text()) == settings
+        return
+    installer.install(paths, installer.preflight(paths, skip_desktop=True))
+    current = json.loads(paths.settings.read_text())
+    for event in settings_manager.EVENTS:
+        handlers = current["hooks"][event]
+        assert handlers[0] == settings["hooks"][event][0]
+        assert handlers[2] == settings["hooks"][event][2]
+        assert handlers[1]["hooks"][0]["timeout"] == 3600
+    assert installer.load_manifest(paths)["original_settings"] == original
+    installer.uninstall(paths)
+    remaining = json.loads(paths.settings.read_text())
+    assert all(len(groups) == 2 for groups in remaining["hooks"].values())
+
+
 def test_dry_plan_no_writes(environment):
     paths = environment["paths"]
     before = files(paths.home)

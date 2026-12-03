@@ -11,6 +11,26 @@ from claude_geo_guard import installer
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def assert_hook_pending(guard, payload=None, env=None):
+    with subprocess.Popen(
+        [str(guard), "hook"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    ) as child:
+        try:
+            child.stdin.write(json.dumps(payload or {}))
+            child.stdin.close()
+            child.stdin = None
+            time.sleep(0.5)
+            assert child.poll() is None
+        finally:
+            child.terminate()
+            assert child.communicate(timeout=5) == ("", "")
+
+
 def test_full_install_cli_hooks_desktop_uninstall(environment, monkeypatch):
     paths = environment["paths"]
     # Exercise actual entrypoint, not only Python installer functions.
@@ -43,7 +63,7 @@ def test_full_install_cli_hooks_desktop_uninstall(environment, monkeypatch):
     assert denied_cli.returncode == 2
     assert "Claude Geo Guard blocked CLI launch" in denied_cli.stderr
     assert "launch checks passed" not in denied_cli.stderr
-    assert subprocess.run([str(guard), "hook"], capture_output=True).returncode == 2
+    assert_hook_pending(guard)
     # Exercise the installed desktop denial path and its window, without a real display.
     helper = environment["bins"] / "zenity"
     helper.write_text(
@@ -74,8 +94,9 @@ def test_full_install_cli_hooks_desktop_uninstall(environment, monkeypatch):
     warning = json.loads((paths.home / "dialog.json").read_text())
     assert "--warning" in warning and "claude-geo-guard enable" in warning[-1]
     subprocess.run([str(guard), "enable"], check=True)
-    assert subprocess.run([str(guard), "hook"], capture_output=True).returncode == 2
+    assert_hook_pending(guard)
     (environment["bins"] / "FAKE_COUNTRY").write_text("GB")
+    paths.verdict.unlink(missing_ok=True)
     assert subprocess.run([str(guard), "hook"], capture_output=True).returncode == 0
     report = subprocess.run([str(guard), "doctor", "--json"], capture_output=True, text=True)
     assert report.returncode == 0, report.stdout + report.stderr
@@ -289,11 +310,10 @@ def test_imported_cursor_hooks_skip_only_cursor_events(environment, monkeypatch)
         {"hook_event_name": "UserPromptSubmit", "prompt": '{"cursor_version":"3.0.0"}'},
         {"cursor_version": "different"},
     ):
-        assert invoke("hook", payload).returncode == 2
-    tool = invoke(
-        "hook", {"hook_event_name": "PreToolUse", "tool_input": {"cursor_version": "3.0.0"}}
+        assert_hook_pending(guard, payload)
+    assert_hook_pending(
+        guard, {"hook_event_name": "PreToolUse", "tool_input": {"cursor_version": "3.0.0"}}
     )
-    assert tool.returncode == 0 and json.loads(tool.stdout)["continue"] is False
     for command in ("check", "code"):
         assert invoke(command, {"cursor_version": "3.0.0"}).returncode == 2
 

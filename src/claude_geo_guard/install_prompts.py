@@ -121,10 +121,7 @@ def preferences(paths, args):
                 "Claude.app path", ((old or {}).get("mac_app") or {}).get("path") or "auto"
             )
             args.desktop_app = None if location == "auto" else location
-        for key, label in (
-            ("interval", "Monitor interval in seconds (5–300)"),
-            ("grace", "Termination grace in seconds (0–30)"),
-        ):
+        for key, label in (("interval", "Monitor interval in seconds (5–300)"),):
             if getattr(args, key) is None:
                 setattr(
                     args,
@@ -157,7 +154,11 @@ def preview(plan):
         else [item["target"] for item in plan["desktops"]]
     )
     rows.extend(("Desktop", target) for target in targets)
-    monitor = f"Every {plan['interval']:g}s, with {plan['grace']:g}s to quit" if targets else "Off"
+    monitor = (
+        f"Every {plan['interval']:g}s; pause until verified, close after 10 min"
+        if targets
+        else "Off"
+    )
     rows.append(("Monitor", monitor))
     if targets:
         rows.append(("Launch notices", "On" if plan["success_notifications"] else "Off"))
@@ -166,5 +167,5 @@ def preview(plan):
         print(f"  {label:<14}  {value}")
     print("\nSetup installs the CLI wrapper, registers hooks and updates your shell PATH.")
     if targets:
-        print("A failed monitor check can close a running Claude Desktop.")
+        print("A confirmed failure pauses Claude Desktop; it closes after 10 unresolved minutes.")
     print()

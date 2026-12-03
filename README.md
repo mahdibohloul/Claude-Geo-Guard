@@ -24,6 +24,8 @@ Setup asks whether to enable the guard immediately. Press Enter for yes on first
 
 With protection enabled, the Desktop launcher shows a progress window while checking your public IP and country. The CLI shows animated dots in the terminal, or a single status line when stderr is redirected. Claude starts only after verification succeeds. A timeout keeps it closed. On Linux, reinstall from this checkout with `python3 -IB run.py install --yes` to repair an existing Claude-generated menu entry.
 
+When a Code hook detects a confirmed country, IP or policy failure, it silently keeps that prompt or tool call pending. A fresh passing check continues the same action once; the guard never saves or replays it. Hooks have a one-hour host timeout. A compatible host blocks at that deadline and may show its own notice; cancellation discards the pending action. An initially slow or unreachable network still allows actions, but cannot release an existing hold. Desktop on Linux and macOS pauses network workers on a confirmed failure, resumes after a passing check, and closes after ten unresolved minutes.
+
 Cursor can import Claude Code hooks. The guard silently skips Cursor Agent’s own hook events. Running the `claude` CLI from Cursor’s terminal still uses the guard.
 
 Run `claude-geo-guard check` for a connection report or `claude-geo-guard doctor` to diagnose the installation. Add `--json` to either command for scripts.
@@ -54,7 +56,7 @@ Settings live in `~/.config/claude-geo-guard/config.json` (`$XDG_CONFIG_HOME/cla
 | `split_tunnel` | `false` | Skips the ifconfig.io probe and checks only the Claude endpoints. | Next check |
 | `timezone` | `null` | IANA timezone such as `"Europe/London"` for Claude processes; `null` selects a timezone for the allowed country. Or run `claude-geo-guard set-timezone ZONE`. | Quit and reopen Claude Desktop; start a new `claude` session |
 | `interval` | `15` | Seconds between monitor checks, 5 to 300. | After the current wait |
-| `grace` | `5` | macOS only: seconds between a graceful and a forced close, 0 to 30. | Next closure |
+| `grace` | `5` | Legacy setting retained for compatibility (0 to 30); runtime pause/closure ignores it. | Next closure |
 | `success_notifications` | `true` | Shows a "connection verified" popup when a guarded Desktop launch passes. | Next Desktop launch |
 | `offline_notifications` | `true` | Shows a notification when the connection cannot be verified and again when it is verified. Claude keeps working either way. | Next check |
 

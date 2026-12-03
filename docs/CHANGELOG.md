@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Confirmed hook failures silently hold the original prompt or tool call until a current check passes or protection is disabled. Actions are never saved or replayed. Installed synchronous hooks have a one-hour host timeout with fail-closed handling; rerun the installer to migrate exactly owned older handlers.
+- Concurrent waiting hooks share checks and wake the Desktop monitor once per shared incident, including on unchanged routes. Transient results cannot release a confirmed hold, and healthy hooks retain their shell fast path.
+- Pause recovery handles Darwin start-time tuples and preserves the unresolved-pause deadline across monitor restarts. macOS uses pause/resume as its only runtime policy, with final closure after ten unresolved minutes. The legacy `grace` setting is retained for config compatibility and ignored by runtime enforcement.
+
 ## 0.16.0
 
 - The default timezone setting, `inherit`, now follows the guard’s allowed country for new Claude sessions. Existing installations with `timezone: null` also pick up this change. For countries with several timezones, the guard uses the first entry in system tzdata. Set an explicit IANA timezone to choose another region.

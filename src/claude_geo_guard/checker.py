@@ -17,7 +17,7 @@ TRACE_HOSTS = ("claude.ai", "api.anthropic.com")
 ENDPOINT = "https://ifconfig.io/all.json"
 # curl exits for DNS failure, a dropped connection or timeout: no evidence about the country.
 TRANSIENT_EXITS = {6, 7, 28, 35, 52, 55, 56}
-# Hooks time out after 30 seconds; a retry must fit inside this overall budget.
+# Bound each check independently of the synchronous hook wait deadline.
 DEADLINE_SECONDS = 20
 RETRY_SECONDS = 11
 LOG = logging.getLogger("claude-geo-guard")

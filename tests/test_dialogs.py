@@ -86,6 +86,10 @@ def test_non_desktop_commands_never_open_window(monkeypatch, command):
     monkeypatch.setattr(cli.cli_launcher, "launch", Mock(side_effect=ValueError("denied")))
     window = Mock()
     monkeypatch.setattr(dialogs, "show_error", window)
+    if command == "hook":
+        from claude_geo_guard import hook_wait
+
+        monkeypatch.setattr(hook_wait, "wait", Mock(side_effect=KeyboardInterrupt))
     assert cli.main([command]) == 2
     window.assert_not_called()
 
