@@ -3,7 +3,7 @@
 set -eu
 downloads_requested() {
     for arg in "$@"; do
-        case "$arg" in --release|--dev) return 0 ;; esac
+        case "$arg" in --release|--dev|--branch|--branch=*) return 0 ;; esac
     done
     return 1
 }
@@ -34,6 +34,7 @@ install_guard() {
     esac
     bootstrap=$(cat <<'PY'
 import json
+import argparse
 import re
 import subprocess
 import sys
@@ -46,16 +47,26 @@ if sys.version_info < (3, 10):
     sys.exit("Python 3.10+ is required")
 
 repo = "mhbahmani/Claude-Geo-Guard"
-args = sys.argv[1:]
-dev = "--dev" in args
-args = [arg for arg in args if arg not in ("--dev", "--release")]
+sources = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+selection = sources.add_mutually_exclusive_group()
+selection.add_argument("--branch", metavar="NAME")
+selection.add_argument("--dev", action="store_true")
+selection.add_argument("--release", action="store_true")
+options, args = sources.parse_known_args()
+branch = "master" if options.dev else options.branch
+if branch is not None and (
+    not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", branch)
+    or ".." in branch or "//" in branch or branch.endswith(("/", "."))
+    or any(part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))
+):
+    sources.error("--branch requires a valid branch name")
 command = "install"
 if args[:1] in (["--check"], ["--status"]):
     command = args.pop(0)[2:]
     if command == "status":
         command = "doctor"
 if "--help" in args or "-h" in args:
-    print("Source: this checkout when run as ./install.sh, otherwise the latest published release; --release downloads the release and --dev selects master.", flush=True)
+    print("Source: this checkout when run as ./install.sh, otherwise the latest published release; --release downloads the release, --dev selects master, and --branch NAME selects that branch's latest commit.", flush=True)
 
 curl = ["curl", "-q", "--fail", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "90"]
@@ -88,9 +99,9 @@ def download(url, archive, version):
         print(file=sys.stderr, flush=True)
 
 def install(work):
-    if dev:
-        version = "master"
-        ref = "heads/master"
+    if branch is not None:
+        version = branch
+        ref = "heads/" + quote(branch, safe="")
     else:
         print("Looking up the latest Claude Geo Guard release…", file=sys.stderr, flush=True)
         result = subprocess.check_output([*curl, "--silent", "--max-filesize", "1048576",
@@ -121,10 +132,10 @@ def install(work):
             target.write_bytes(source.extractfile(member).read())
     if work / "run.py" not in seen or work / "src/claude_geo_guard/cli.py" not in seen:
         raise ValueError("incomplete source archive")
-    if dev:
+    if branch is not None:
         commit = source.pax_headers.get("comment", "")
         if not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ValueError("missing commit ID in development archive")
+            raise ValueError("missing commit ID in branch archive")
         with (work / "src/claude_geo_guard/__init__.py").open("a", encoding="utf-8") as package:
             package.write(f'\n__version__ += "-{commit[:8]}"\n')
     return subprocess.call([sys.executable, "-IB", str(work / "run.py"), command, *args])

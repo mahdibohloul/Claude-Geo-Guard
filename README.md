@@ -14,6 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/mhbahmani/Claude-Geo-Guard/master/i
 
 Run without flags for guided setup. Press Enter to accept each value in brackets, including your saved settings on reinstall. Review the plan, then press Enter to install or type `no` to cancel. Use `--yes` for unattended installation or `--dry-run` for a preview. It installs the **latest release** and defaults to **GB**. To pass options, replace the final `sh` with `sh -s -- --country DE` (choose your country), `sh -s -- --skip-desktop` (CLI only), or `sh -s -- --dev` (master).
 
+To install the latest commit of a published branch from a checkout, run `./install.sh --branch NAME --yes`. When using the curl command above, pass `sh -s -- --branch NAME --yes`. Branch installs show the commit ID in `claude-geo-guard version`; rerun the same command to update that branch.
+
 ## After installation
 
 - **macOS:** Open `~/Applications/Claude Guard.app` and pin it to the Dock. Opening the original Claude.app bypasses the pre-launch check.

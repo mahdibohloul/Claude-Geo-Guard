@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `install.sh --branch NAME` installs the latest commit of a published branch, including branch names with slashes. Branch builds show the commit ID in their version. Source options are mutually exclusive, and malformed names fail before downloading.
+
 - Confirmed hook failures silently hold the original prompt or tool call until a current check passes or protection is disabled. Actions are never saved or replayed. Installed synchronous hooks have a one-hour host timeout with fail-closed handling; rerun the installer to migrate exactly owned older handlers.
 - Concurrent waiting hooks share checks and wake the Desktop monitor once per shared incident, including on unchanged routes. Transient results cannot release a confirmed hold, and healthy hooks retain their shell fast path.
 - Pause recovery handles Darwin start-time tuples and preserves the unresolved-pause deadline across monitor restarts. macOS uses pause/resume as its only runtime policy, with final closure after ten unresolved minutes. The legacy `grace` setting is retained for config compatibility and ignored by runtime enforcement.

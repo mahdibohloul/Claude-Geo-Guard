@@ -13,8 +13,11 @@ import tarfile
 import pytest
 
 
-@pytest.mark.parametrize("release", [False, True])
-def test_checkout_installs_its_own_files(tmp_path, monkeypatch, release):
+@pytest.mark.parametrize(
+    "source_args",
+    [[], ["--release"], ["--dev"], ["--branch", "codex/test"], ["--branch=codex/test"]],
+)
+def test_checkout_installs_its_own_files(tmp_path, monkeypatch, source_args):
     checkout = tmp_path / "checkout"
     (checkout / "src/claude_geo_guard").mkdir(parents=True)
     shutil.copy(Path(__file__).resolve().parents[1] / "install.sh", checkout)
@@ -25,14 +28,14 @@ def test_checkout_installs_its_own_files(tmp_path, monkeypatch, release):
     curl.chmod(0o755)
     monkeypatch.setenv("PATH", f"{curl.parent}:{os.environ['PATH']}")
     result = subprocess.run(
-        ["sh", "./install.sh", "--yes", *(["--release"] if release else [])],
+        ["sh", "./install.sh", "--yes", *source_args],
         cwd=checkout,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=20,
     )
-    if release:
+    if source_args:
         assert result.returncode != 0 and "download" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
@@ -40,8 +43,17 @@ def test_checkout_installs_its_own_files(tmp_path, monkeypatch, release):
         assert f"Installing from this checkout: {checkout}" in result.stderr
 
 
-@pytest.mark.parametrize("dev,terminal", [(True, False), (False, False), (True, True)])
-def test_piped_install_from_empty_directory(tmp_path, monkeypatch, dev, terminal):
+@pytest.mark.parametrize(
+    "dev,terminal,branch",
+    [
+        (True, False, None),
+        (False, False, None),
+        (True, True, None),
+        (False, False, "codex/macos-pause"),
+        (False, True, "feature/latest"),
+    ],
+)
+def test_piped_install_from_empty_directory(tmp_path, monkeypatch, dev, terminal, branch):
     script = (Path(__file__).resolve().parents[1] / "install.sh").read_bytes()
     work = tmp_path / "empty"
     work.mkdir()
@@ -113,7 +125,13 @@ else: print('{"tag_name":"v0.2.0"}')
         reader.start()
     try:
         result = subprocess.run(
-            ["sh", "-s", "--", *args, *(["--dev"] if dev else [])],
+            [
+                "sh",
+                "-s",
+                "--",
+                *args,
+                *(["--branch", branch] if branch else ["--dev"] if dev else []),
+            ],
             cwd=work,
             input=script,
             stdout=subprocess.PIPE,
@@ -128,19 +146,83 @@ else: print('{"tag_name":"v0.2.0"}')
         os.close(slave)
         os.close(master)
     output = bytes(chunks) if terminal else result.stderr
-    expected = "0.2.0-01234567" if dev else "0.2.0"
+    expected = "0.2.0-01234567" if dev or branch else "0.2.0"
     assert json.loads(result.stdout) == [expected, "install", *args]
-    version = "master" if dev else "v0.2.0"
+    version = branch or ("master" if dev else "v0.2.0")
     if terminal:
         assert animation in output
     else:
         assert b"\b" not in output
     messages = output.decode().splitlines()
-    if not dev:
+    if not (dev or branch):
         assert "Looking up the latest" in messages[0]
     assert f"Downloading Claude Geo Guard {version} from GitHub" in messages[-2]
     assert "Download complete" in messages[-1]
     requests = urls.read_text().splitlines()
-    assert requests[-1].endswith("refs/heads/master" if dev else "refs/tags/v0.2.0")
-    assert len(requests) == (1 if dev else 2)
+    from urllib.parse import quote
+
+    ref = (
+        "refs/heads/" + quote(branch or "master", safe="") if dev or branch else "refs/tags/v0.2.0"
+    )
+    assert requests[-1].endswith(ref)
+    assert len(requests) == (1 if dev or branch else 2)
     assert not list(work.iterdir())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--branch"],
+        ["--branch="],
+        ["--branch", "../main"],
+        ["--branch", "-main"],
+        ["--branch", "a.lock"],
+        ["--branch", "feature//name"],
+        ["--branch", "main", "--dev"],
+        ["--branch", "main", "--release"],
+    ],
+)
+def test_invalid_branch_selection_fails_before_download(tmp_path, monkeypatch, args):
+    script = (Path(__file__).resolve().parents[1] / "install.sh").read_bytes()
+    marker = tmp_path / "curl-ran"
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\ntouch '" + str(marker) + "'\nexit 99\n")
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    result = subprocess.run(["sh", "-s", "--", *args], input=script, capture_output=True, timeout=5)
+    assert result.returncode == 2
+    assert b"error:" in result.stderr
+    assert not marker.exists()
+
+
+def test_branch_archive_requires_commit_identity(tmp_path, monkeypatch):
+    script = (Path(__file__).resolve().parents[1] / "install.sh").read_bytes()
+    archive = tmp_path / "unidentified.tar.gz"
+    with tarfile.open(archive, "w:gz") as source:
+        for filename in (
+            "run.py",
+            "src/claude_geo_guard/cli.py",
+            "src/claude_geo_guard/__init__.py",
+        ):
+            data = b'raise AssertionError("unverified archive must not run")'
+            member = tarfile.TarInfo("source/" + filename)
+            member.size = len(data)
+            source.addfile(member, io.BytesIO(data))
+    curl = tmp_path / "curl"
+    curl.write_text(
+        "#!"
+        + sys.executable
+        + '\nimport os, shutil, sys\nshutil.copyfile(os.environ["TEST_ARCHIVE"], sys.argv[sys.argv.index("--output") + 1])\n'
+    )
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    monkeypatch.setenv("TEST_ARCHIVE", str(archive))
+    result = subprocess.run(
+        ["sh", "-s", "--", "--branch", "codex/test", "--yes"],
+        input=script,
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode != 0
+    assert b"missing commit ID in branch archive" in result.stderr
+    assert b"AssertionError" not in result.stderr
