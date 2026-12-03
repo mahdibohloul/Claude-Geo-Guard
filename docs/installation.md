@@ -20,7 +20,7 @@ Omit `-s -- --dry-run` for interactive installation, or pass options after `sh -
 To install the latest commit from a specific published GitHub branch:
 
 ```sh
-./install.sh --branch feature/my-branch --yes
+./install.sh --branch feature/my-branch
 ```
 
 `--branch NAME` and `--branch=NAME` work both from a checkout and when passed after `sh -s --` in the curl command. The branch must already exist in the upstream repository. The bootstrap downloads its current head, verifies the archive's commit identity, and includes the first eight commit characters in `claude-geo-guard version`. Rerun the same command to fetch the branch's newest commit. Choose only one source option: `--branch`, `--dev`, or `--release`. The installed `claude-geo-guard install` command continues to check published releases.

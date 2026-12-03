@@ -49,7 +49,7 @@ def test_checkout_installs_its_own_files(tmp_path, monkeypatch, source_args):
         (True, False, None),
         (False, False, None),
         (True, True, None),
-        (False, False, "codex/macos-pause"),
+        (False, False, "feature/recovery+résumé"),
         (False, True, "feature/latest"),
     ],
 )
@@ -162,7 +162,7 @@ else: print('{"tag_name":"v0.2.0"}')
     from urllib.parse import quote
 
     ref = (
-        "refs/heads/" + quote(branch or "master", safe="") if dev or branch else "refs/tags/v0.2.0"
+        "refs/heads/" + quote(branch or "master", safe="/") if dev or branch else "refs/tags/v0.2.0"
     )
     assert requests[-1].endswith(ref)
     assert len(requests) == (1 if dev or branch else 2)
@@ -226,3 +226,35 @@ def test_branch_archive_requires_commit_identity(tmp_path, monkeypatch):
     assert result.returncode != 0
     assert b"missing commit ID in branch archive" in result.stderr
     assert b"AssertionError" not in result.stderr
+
+
+def test_standalone_status_preserves_command_when_selecting_branch(tmp_path, monkeypatch):
+    script = tmp_path / "install.sh"
+    shutil.copy(Path(__file__).resolve().parents[1] / "install.sh", script)
+    archive = tmp_path / "src.tar.gz"
+    with tarfile.open(archive, "w:gz", pax_headers={"comment": "a" * 40}) as tar:
+        for name, body in {
+            "run.py": b"import sys; print(sys.argv[1:])",
+            "src/claude_geo_guard/cli.py": b"",
+            "src/claude_geo_guard/__init__.py": b"",
+        }.items():
+            member = tarfile.TarInfo("checkout/" + name)
+            member.size = len(body)
+            tar.addfile(member, io.BytesIO(body))
+    curl = tmp_path / "curl"
+    curl.write_text(
+        "#!"
+        + sys.executable
+        + "\nimport shutil,sys\nshutil.copyfile("
+        + repr(str(archive))
+        + ", sys.argv[sys.argv.index('--output')+1])"
+    )
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    result = subprocess.run(
+        ["sh", script, "--status", "--branch", "feature/test", "--json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "['doctor', '--json']"

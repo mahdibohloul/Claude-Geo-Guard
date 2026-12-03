@@ -14,12 +14,11 @@ install_guard() {
             root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
             case "${1:-}" in
                 --check|--status)
-                    cmd=${1#--}; shift
-                    if [ "$cmd" = status ]; then cmd=doctor; fi
-                    if [ -f "$root/run.py" ]; then
+                    if [ -f "$root/run.py" ] && ! downloads_requested "$@"; then
+                        cmd=${1#--}; shift
+                        if [ "$cmd" = status ]; then cmd=doctor; fi
                         exec python3 -IB "$root/run.py" "$cmd" "$@"
                     fi
-                    set -- "--$cmd" "$@"
                     ;;
                 *)
                     # A checkout installs its own files; downloading would silently replace them.
@@ -55,7 +54,8 @@ selection.add_argument("--release", action="store_true")
 options, args = sources.parse_known_args()
 branch = "master" if options.dev else options.branch
 if branch is not None and (
-    not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", branch)
+    not branch or branch == "@" or branch.startswith(("-", "/"))
+    or "@{" in branch or any(ord(c) < 33 or ord(c) == 127 or c in "~^:?*[\\" for c in branch)
     or ".." in branch or "//" in branch or branch.endswith(("/", "."))
     or any(part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))
 ):
@@ -101,7 +101,7 @@ def download(url, archive, version):
 def install(work):
     if branch is not None:
         version = branch
-        ref = "heads/" + quote(branch, safe="")
+        ref = "heads/" + quote(branch, safe="/")
     else:
         print("Looking up the latest Claude Geo Guard release…", file=sys.stderr, flush=True)
         result = subprocess.check_output([*curl, "--silent", "--max-filesize", "1048576",
