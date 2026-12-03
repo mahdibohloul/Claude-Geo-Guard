@@ -352,13 +352,14 @@ def test_darwin_pause_recovery_normalizes_persisted_start_times(isolated):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires disposable native Darwin processes")
 def test_native_disposable_pause_resume(isolated, tmp_path):
+    import shutil
     import subprocess
     import time
     from claude_geo_guard.platforms.macos import processes
     from claude_geo_guard.quarantine import Quarantine
 
     # Every process runs a newly compiled stand-in; no installed application is inspected.
-    fake = tmp_path / "fake-claude"
+    fake = tmp_path.resolve() / "fake-claude"
     source = r"""
 #include <stdio.h>
 #include <unistd.h>
@@ -377,6 +378,8 @@ int main(int argc, char **argv) {
         check=True,
         timeout=60,
     )
+    control = tmp_path.resolve() / "unrelated-control"
+    shutil.copy2(fake, control)
     children = []
     try:
         for name, args in [
@@ -387,25 +390,25 @@ int main(int argc, char **argv) {
             ("control", []),
         ]:
             beat = tmp_path / name
-            children.append((name, subprocess.Popen([fake, *args, beat]), beat))
+            binary = control if name == "control" else fake
+            children.append((name, subprocess.Popen([binary, *args, beat]), beat))
         deadline = time.monotonic() + 5
         while not all(beat.exists() for _, _, beat in children):
             assert time.monotonic() < deadline
             time.sleep(0.02)
-        selected = [
-            processes.inspect(child.pid) for name, child, _ in children if name != "control"
-        ]
-        # Do not scan by the common executable: the unrelated control must survive.
-        adapter = Mock(wraps=processes)
-        adapter.scan = lambda *_: selected
-        adapter.expand = lambda ps: ps
-        held = Quarantine(isolated.state / "native-paused.json", adapter=adapter)
+        selected = processes.scan({str(fake)})
+        assert {p.pid for p in selected} == {
+            child.pid for name, child, _ in children if name != "control"
+        }
+        held = Quarantine(isolated.state / "native-paused.json", adapter=processes, limit=0)
         held.engage(selected, {str(fake)}, Verdict(False, "mismatch", {}, "GB"))
         before = {name: beat.read_text() for name, _, beat in children}
         time.sleep(0.2)
         after = {name: beat.read_text() for name, _, beat in children}
         assert before["network"] == after["network"]
         assert all(before[name] != after[name] for name in ("main", "renderer", "gpu", "control"))
+        held = Quarantine(held.state, adapter=processes, limit=0)
+        held.recover({str(fake)})
         held.release("verified")
         time.sleep(0.1)
         assert (
@@ -413,6 +416,14 @@ int main(int argc, char **argv) {
             != after["network"]
         )
         assert all(child.poll() is None for _, child, _ in children)
+        held.engage(selected, {str(fake)}, Verdict(False, "mismatch", {}, "GB"))
+        assert held.expired()
+        held.close(Mock())
+        for name, child, _ in children:
+            if name == "control":
+                assert child.poll() is None
+            else:
+                assert child.wait(timeout=3) < 0
     finally:
         for _, child, _ in children:
             if child.poll() is None:
@@ -522,3 +533,22 @@ def test_macos_desktop_requires_socket_inspection(monkeypatch):
     with pytest.raises(ValueError, match="missing /usr/sbin/lsof"):
         environment.preflight(skip_desktop=False, desktop_app=None)
     environment.preflight(skip_desktop=True, desktop_app=None)
+
+
+def test_darwin_checks_other_windows_after_inspection_failure(monkeypatch):
+    from claude_geo_guard.platforms.macos import processes
+
+    a = processes.Process(42, (1, 0), 1, "/fake/app")
+    b = processes.Process(43, (2, 0), 42, "/fake/renderer")
+    monkeypatch.setattr(processes, "inspect", {42: a, 43: b}.get)
+    monkeypatch.setattr(
+        processes.subprocess,
+        "run",
+        Mock(
+            side_effect=[
+                OSError("inspection unavailable"),
+                CompletedProcess([], 0, "n127.0.0.1:123->192.0.2.1:443\n", ""),
+            ]
+        ),
+    )
+    assert processes.connected([a, b]) == [b]

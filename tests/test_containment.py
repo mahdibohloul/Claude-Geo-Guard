@@ -404,3 +404,67 @@ def test_rest_keeps_the_pause_complete_and_stops_at_the_limit():
     assert monitor._rest(wake, 30, held) is False
     assert len(adapter.paused) > started and held.expired()
     assert wake.sleep.call_args.args[0] <= monitor.MAINTAIN_SECONDS
+
+
+def test_incomplete_close_keeps_recoverable_survivors(tmp_path):
+    adapter, notifier = FakeAdapter(), Mock()
+    held = Quarantine(tmp_path / "paused.json", None, adapter, limit=0)
+    held.engage([adapter.app], {adapter.app.executable}, MISMATCH)
+    adapter.halt = Mock(side_effect=[[adapter.app], []])
+    held.close(notifier)
+    assert held.active and held.state.exists()
+    notifier.assert_not_called()
+    held.close(notifier)
+    assert not held.active
+    notifier.assert_called_once_with(MISMATCH)
+
+
+def test_recovery_keeps_window_only_incident(tmp_path):
+    adapter = FakeAdapter()
+    adapter.pause = lambda *_: []
+    held = Quarantine(tmp_path / "pause.json", None, adapter)
+    held.engage([adapter.app], {adapter.app.executable}, MISMATCH)
+    replacement = Quarantine(held.state, None, adapter)
+    replacement.recover({adapter.app.executable})
+    assert replacement.active and replacement.targets == [adapter.app]
+    assert not replacement.frozen
+
+
+def test_recovery_skips_process_that_replaced_its_executable(tmp_path):
+    adapter = FakeAdapter()
+    first = Quarantine(tmp_path / "paused.json", None, adapter)
+    first.engage([adapter.app], {adapter.app.executable}, MISMATCH)
+    adapter.helper = processes.Process(11, 2, 10, "/unrelated")
+    recovered = Quarantine(first.state, None, adapter)
+    recovered.recover({adapter.app.executable})
+    assert not recovered.frozen
+    recovered.release("verified")
+    assert adapter.resumed == [[]]
+
+
+def test_outage_during_pause_only_announces_pause_and_verified_resume():
+    adapter, announce = FakeAdapter(), Mock()
+    held = Quarantine(announce=announce, adapter=adapter)
+    connectivity = monitor.Connectivity(routes=lambda: Mock(fingerprint="same"), announce=announce)
+    for verdict in (MISMATCH, Verdict(False, "unreachable", {}, transient=True), ALLOWED):
+        monitor.tick(
+            {adapter.app.executable},
+            scanner=adapter.scan,
+            checker=lambda: verdict,
+            connectivity=connectivity,
+            quarantine=held,
+        )
+    messages = [call.args[0] for call in announce.call_args_list]
+    assert len(messages) == 2
+    assert "Claude is paused" in messages[0] and "Claude resumed" in messages[1]
+
+
+def test_route_wakeup_cannot_starve_pause_maintenance():
+    adapter = FakeAdapter()
+    held = Quarantine(adapter=adapter)
+    held.engage([adapter.app], {adapter.app.executable}, MISMATCH)
+    held.maintained_at -= monitor.MAINTAIN_SECONDS
+    wake = Mock(sleep=Mock(return_value=True))
+    before = len(adapter.paused)
+    assert monitor._rest(wake, 30, held)
+    assert len(adapter.paused) == before + 1

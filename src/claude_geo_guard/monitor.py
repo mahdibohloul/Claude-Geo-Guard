@@ -185,9 +185,10 @@ def tick(
         )
     )
     if verdict.allowed:
+        was_paused = quarantine is not None and quarantine.active
         if quarantine is not None:
             quarantine.release("verified")
-        if connectivity is not None and connectivity.allowed(verdict):
+        if connectivity is not None and connectivity.allowed(verdict) and not was_paused:
             _log("connection_restored")
             connectivity.tell(ONLINE_MESSAGE)
         return processes
@@ -197,7 +198,8 @@ def tick(
         conclusive = no_route(verdict)
         if connectivity.unreachable(conclusive):
             _log("offline_mode", logging.WARNING, reason=verdict.reason)
-            connectivity.tell(OFFLINE_MESSAGE)
+            if quarantine is None or not quarantine.active:
+                connectivity.tell(OFFLINE_MESSAGE)
         elif not connectivity.offline:
             _log("recheck_scheduled", failures=connectivity.failures, reason=verdict.reason)
         return processes
@@ -374,6 +376,8 @@ def _announcer():
 def _sharer(paths, interval):
     """Publishes each verdict to hooks until the next check is due."""
 
+    started_ns = time.time_ns()
+
     def share(verdict):
         try:
             if verdict is None:
@@ -381,7 +385,7 @@ def _sharer(paths, interval):
             else:
                 with lock(paths.verdict.with_name("verdict.lock")):
                     verdict_cache.store(
-                        paths, verdict, interval + verdict_cache.MONITOR_SLACK_SECONDS
+                        paths, verdict, interval + verdict_cache.MONITOR_SLACK_SECONDS, started_ns
                     )
         except OSError as error:
             _log("verdict_unwritable", logging.WARNING, error_type=type(error).__name__)
@@ -395,7 +399,11 @@ def _rest(wake, seconds, quarantine):
         return wake.sleep(seconds)
     end = time.monotonic() + seconds
     while True:
-        if wake.sleep(min(max(0.0, end - time.monotonic()), MAINTAIN_SECONDS)):
+        next_scan = quarantine.maintained_at + MAINTAIN_SECONDS
+        changed = wake.sleep(max(0.0, min(end, next_scan) - time.monotonic()))
+        if changed:
+            if time.monotonic() >= next_scan:
+                quarantine.maintain()
             return True
         if wake.stop.is_set() or time.monotonic() >= end:
             return False
@@ -419,9 +427,12 @@ def run(paths, interval=None, grace=None, pause_limit=None):
     quarantine = None
     hints = None
 
-    try:
-        with lock(paths.manifest.parent / "monitor.lock"):
-            hints = Listener(paths, wake.verify)
+    with lock(paths.manifest.parent / "monitor.lock"):
+        try:
+            try:
+                hints = Listener(paths, wake.verify)
+            except OSError as error:
+                _log("hook_wake_unavailable", logging.WARNING, error_type=type(error).__name__)
             coverage = Coverage(paths)
             announce = _announcer()
             connectivity = Connectivity(announce=announce)
@@ -433,7 +444,7 @@ def run(paths, interval=None, grace=None, pause_limit=None):
             )
             coverage.refresh()
             quarantine.recover(coverage.binaries)
-            previous, state = [], ()
+            previous, state = list(quarantine.targets), ()
             network_event, deadline = False, 0.0
             while not stop.is_set():
                 routes.ensure()
@@ -463,6 +474,7 @@ def run(paths, interval=None, grace=None, pause_limit=None):
                     previous, network_event = [], False
                     wake.sleep(cycle_interval)
                     continue
+                regular_due = not network_event or time.monotonic() >= deadline
                 previous = tick(
                     set(coverage.binaries),
                     previous,
@@ -472,30 +484,30 @@ def run(paths, interval=None, grace=None, pause_limit=None):
                     notifier=alerts,
                     checker=checker,
                     connectivity=connectivity,
-                    check_due=wake.verification_due() or not network_event,
+                    check_due=wake.verification_due() or regular_due or quarantine.expired(),
                     quarantine=quarantine,
                     share=_sharer(paths, cycle_interval),
                 )
                 if quarantine is not None and quarantine.expired():
                     quarantine.close(alerts)
                     previous = []
-                if network_event:
+                if not regular_due:
                     # Routing events must not postpone the regular schedule.
                     pending = max(0.0, deadline - time.monotonic())
                 else:
                     pending = connectivity.delay(cycle_interval)
                     deadline = time.monotonic() + pending
                 network_event = _rest(wake, pending, quarantine)
-    finally:
-        if quarantine is not None:
-            # A stopped monitor no longer protects anything; frozen apps must not stay stuck.
-            quarantine.release("monitor stopped", announce=False)
-        verdict_cache.clear(paths)
-        routes.close()
-        if hints is not None:
-            hints.close()
-        health.withdraw(paths)
-        alerts.close()
+        finally:
+            if quarantine is not None:
+                # A stopped monitor no longer protects anything; frozen apps must not stay stuck.
+                quarantine.release("monitor stopped", announce=False)
+            verdict_cache.clear(paths)
+            routes.close()
+            if hints is not None:
+                hints.close()
+            health.withdraw(paths)
+            alerts.close()
 
 
 def _transition(paths, problem, configuration):

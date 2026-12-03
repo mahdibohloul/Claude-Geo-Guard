@@ -14,12 +14,13 @@ def wait(paths, checker, sleep=time.sleep):
         try:
             enabled = config.load(paths)["enabled"]
         except (OSError, ValueError):
-            enabled = True  # A broken policy waits for repair, never releases.
-            decision = verdict_cache.current(paths, checker)
+            verdict_cache.hold_invalid_policy(paths)
+            decision = "deny"  # Never consult a cached pass for an unreadable policy.
         else:
             if not enabled:
-                verdict_cache.disabled(paths)
-                return
+                if verdict_cache.disabled(paths):
+                    return
+                continue  # Re-enabled while we waited for the lock.
             decision = verdict_cache.current(paths, checker)
         if decision == "allow" or (decision == "unverified" and not waiting):
             return

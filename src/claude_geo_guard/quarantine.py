@@ -53,6 +53,7 @@ class Quarantine:
         self.frozen = {}
         self.escalated = False
         self.socket_error = False
+        self.maintained_at = 0.0
 
     def _clear(self):
         self._reset()
@@ -129,6 +130,7 @@ class Quarantine:
             self.targets = self.adapter.scan(self.binaries, self.targets)
             if self.finish_if_exited(self.targets):
                 return
+        self.maintained_at = time.monotonic()
         keep = frozenset() if self.escalated else self.binaries
         self.frozen.update({(p.pid, p.start): p for p in self.adapter.pause(self.targets, keep)})
         if not self.escalated:
@@ -188,8 +190,6 @@ class Quarantine:
             process_count=len(processes),
             grace_seconds=0,
         )
-        if verdict is not None:
-            notifier(verdict)
         survivors = self.adapter.halt(processes)
         _log(
             "runtime_stop_finished",
@@ -197,18 +197,27 @@ class Quarantine:
             verified=not survivors,
             survivors=[p.pid for p in survivors],
         )
+        if survivors:
+            self.targets = survivors
+            self.frozen = {(p.pid, p.start): p for p in survivors}
+            self._save()
+            return
+        if verdict is not None:
+            notifier(verdict)
         self._clear()
 
     def _save(self):
         if self.state is None:
             return
-        identities = [[p.pid, p.start] for p in self.frozen.values()]
+        identities = [[p.pid, p.start, p.executable] for p in self.frozen.values()]
         try:
             atomic_write(
                 self.state,
                 json_bytes(
                     {
                         "frozen": identities,
+                        "targets": [[p.pid, p.start, p.executable] for p in self.targets],
+                        "escalated": self.escalated,
                         "helpers": sorted(self.helpers),
                         "since": time.time() - (time.monotonic() - self.since),
                     }
@@ -226,16 +235,22 @@ class Quarantine:
                 return pid, tuple(start) if isinstance(start, list) else start
 
             self.helpers = {identity(*key) for key in saved.get("helpers", [])}
-            identities = saved.get("frozen", [])
-            frozen = [
-                p
-                for pid, start in identities
-                if (p := self.adapter.inspect(pid)) is not None
-                and p.start == identity(pid, start)[1]
-            ]
+
+            def restore(identities):
+                return [
+                    p
+                    for pid, start, *executable in identities
+                    if (p := self.adapter.inspect(pid)) is not None
+                    and p.start == identity(pid, start)[1]
+                    and (not executable or executable == [p.executable])
+                ]
+
+            frozen = restore(saved.get("frozen", []))
+            targets = restore(saved.get("targets", []))
+            self.escalated = saved.get("escalated") is True
         except (OSError, ValueError, TypeError, AttributeError):
-            frozen = []
-        if not frozen:
+            frozen, targets = [], []
+        if not (frozen or targets):
             self._clear()
             return
         since = saved.get("since")
@@ -246,6 +261,6 @@ class Quarantine:
         )
         self.since = time.monotonic() - elapsed
         self.binaries = frozenset(binaries)
-        self.targets = list(frozen)
+        self.targets = list(dict.fromkeys([*targets, *frozen]))
         self.frozen = {(p.pid, p.start): p for p in frozen}
         _log("runtime_pause_recovered", paused_count=len(frozen))

@@ -209,3 +209,63 @@ def test_monitor_forces_followup_on_same_route_without_moving_deadline(isolated,
     assert len(ticks) == 3
     assert 0 < sleeps[2] <= sleeps[1] <= sleeps[0] == config.DEFAULTS["interval"]
     assert not isolated.hook_wake.exists()
+
+
+def test_inflight_monitor_pass_cannot_clear_new_hook_incident(isolated):
+    prepare(isolated)
+    old_check = monitor._sharer(isolated, 15)
+    verdict_cache.store(isolated, FAIL, 2.5)
+    old_check(PASS)
+    assert verdict_cache.read(isolated).state == "deny"
+    assert isolated.verdict_hold.exists()
+
+
+def test_policy_edit_during_pass_does_not_clear_hold(isolated):
+    prepare(isolated)
+    verdict_cache.store(isolated, FAIL, 0)
+    start = time.time_ns()
+    os.utime(isolated.guard_config, ns=(start + 1, start + 1))
+    assert verdict_cache.store(isolated, PASS, 15, start) == "deny"
+    assert isolated.verdict_hold.exists()
+
+
+def test_fractional_monitor_interval_produces_readable_cache(isolated):
+    prepare(isolated)
+    monitor._sharer(isolated, 5.5)(PASS)
+    assert verdict_cache.read(isolated).state == "allow"
+
+
+def test_invalid_policy_then_offline_keeps_new_hooks_waiting(isolated):
+    prepare(isolated)
+    verdict_cache.store(isolated, PASS, 60)
+    isolated.guard_config.write_text("{")
+    os.utime(isolated.guard_config, (1, 1))  # Older mtime cannot mask a known parse failure.
+
+    def repair(_):
+        atomic_write(isolated.guard_config, json_bytes(config.DEFAULTS))
+        assert verdict_cache.current(isolated, lambda: OFFLINE, {}) == "deny"
+        isolated.verdict.unlink(missing_ok=True)
+
+    hook_wait.wait(isolated, lambda: PASS, repair)
+    assert not isolated.verdict_hold.exists()
+
+
+def test_monitor_can_publish_while_a_hook_probes(isolated):
+    prepare(isolated)
+    entered, finish = threading.Event(), threading.Event()
+
+    def slow_pass():
+        entered.set()
+        assert finish.wait(5)
+        return PASS
+
+    with ThreadPoolExecutor(2) as pool:
+        hook = pool.submit(verdict_cache.current, isolated, slow_pass, {})
+        try:
+            assert entered.wait(2)
+            publish = pool.submit(monitor._sharer(isolated, 15), FAIL)
+            publish.result(timeout=2)
+        finally:
+            finish.set()
+        assert hook.result(timeout=2) == "deny"
+        assert isolated.verdict_hold.exists()

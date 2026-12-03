@@ -140,10 +140,13 @@ def resume(processes):
 
 
 def connected(processes):
-    found = []
+    failure = None
     for process in processes:
         current = inspect(process.pid)
-        if current != process:
+        if not current or (current.start, current.executable) != (
+            process.start,
+            process.executable,
+        ):
             continue
         try:
             result = subprocess.run(
@@ -152,10 +155,12 @@ def connected(processes):
                 text=True,
                 timeout=2,
             )
-        except subprocess.SubprocessError as error:
-            raise OSError("socket inspection timed out") from error
+        except (OSError, subprocess.SubprocessError) as error:
+            failure = error
+            continue
         if result.stderr or result.returncode not in {0, 1}:
-            raise OSError("socket inspection unavailable")
+            failure = OSError("socket inspection unavailable")
+            continue
         for line in result.stdout.splitlines():
             if not line.startswith("n") or "->" not in line:
                 continue
@@ -163,12 +168,14 @@ def connected(processes):
             try:
                 address = ipaddress.ip_address(remote.split("%", 1)[0])
             except ValueError:
-                raise OSError("unrecognized socket address")
+                failure = OSError("unrecognized socket address")
+                continue
             address = getattr(address, "ipv4_mapped", None) or address
             if not (address.is_loopback or address.is_unspecified or address.is_link_local):
-                found.append(process)
-                break
-    return found
+                return [process]
+    if failure is not None:
+        raise OSError("socket inspection unavailable") from failure
+    return []
 
 
 def halt(processes, timeout=2):
