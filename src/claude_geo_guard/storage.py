@@ -1,7 +1,6 @@
 """Atomic writes, advisory serialization and conflict-aware rollback."""
 
 import base64
-import fcntl
 import json
 import os
 import stat
@@ -53,6 +52,8 @@ def json_bytes(value):
 @contextmanager
 def lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
+    import fcntl
+
     with path.open("a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         yield

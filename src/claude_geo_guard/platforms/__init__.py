@@ -7,6 +7,8 @@ class Unroutable(RuntimeError):
 
 
 def backend(name):
+    if sys.platform == "win32" and name == "networking":
+        return import_module(f"{__name__}.windows.networking")
     systems = {"linux": "linux", "darwin": "macos"}
     if sys.platform not in systems:
         raise ValueError("supported platforms: Linux and macOS")

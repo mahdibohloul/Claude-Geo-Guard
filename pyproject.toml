@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 classifiers = ["Operating System :: POSIX :: Linux", "Programming Language :: Python :: 3"]
 
 [project.scripts]
-claude-geo-guard = "claude_geo_guard.cli:main"
+claude-geo-guard = "claude_geo_guard.entry:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

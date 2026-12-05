@@ -22,6 +22,9 @@ class Paths:
         if _installed is not None:
             return _installed
         home = Path.home()
+        if sys.platform == "win32":
+            local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
+            return cls(home, local, local, local)
         if sys.platform == "darwin":
             support = home / "Library/Application Support"
             return cls(home, support, support, support / "claude-geo-guard/state")

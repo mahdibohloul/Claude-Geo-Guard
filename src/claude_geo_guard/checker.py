@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -105,9 +106,15 @@ def query(family: int, host=None, patient=False) -> Egress:
     connect = "6" if patient else ("3" if host is not None else "2")
     limit = 9 if patient else 6
     try:
+        env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"}
+        curl = "curl"
+        if sys.platform == "win32":
+            directory = dns_guard.system_directory()
+            curl = str(directory / "curl.exe")
+            env["SystemRoot"] = str(directory.parent)
         result = subprocess.run(
             [
-                "curl",
+                curl,
                 "-q",
                 f"-{family}",
                 "--noproxy",
@@ -138,7 +145,7 @@ def query(family: int, host=None, patient=False) -> Egress:
                 ENDPOINT if host is None else f"https://{host}/cdn-cgi/trace",
             ],
             capture_output=True,
-            env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"},
+            env=env,
             stdin=subprocess.DEVNULL,
             timeout=limit + 2,
             check=True,
