@@ -16,7 +16,16 @@ Run without flags for guided setup. Press Enter to accept each value in brackets
 
 ## Windows (experimental)
 
-From a checkout on native Windows with Python 3.10+ and the system curl.exe, run
+On 64-bit Windows with Claude Code already installed:
+
+1. Download the **Windows-installer-x64** ZIP from the **Artifacts** section of a successful GitHub Actions test run. Sign in to GitHub to download the preview.
+2. Extract the ZIP and open **Claude-Geo-Guard-Setup-x64.exe**. The installer includes Python and installs for your Windows account.
+3. Select your allowed country. Confirm the detected Claude Code program or browse to your installed `claude.exe`.
+4. In the Start menu, open **Claude Geo Guard → Open Claude Code**. Use this shortcut each time you want a guarded launch.
+
+Run setup again to change your selection. To remove the guard, use **Settings → Apps → Installed apps**. The preview installer is unsigned.
+
+For command-line use from a checkout on native Windows with Python 3.10+ and the system curl.exe, run
 these commands in PowerShell. Replace the example country and executable path with your own.
 
 ```powershell

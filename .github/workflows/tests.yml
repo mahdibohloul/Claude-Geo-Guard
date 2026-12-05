@@ -35,6 +35,14 @@ jobs:
           python-version: '3.12'
       - run: python run.py --help
       - run: python -m unittest discover -s tests -p test_windows_commands.py
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: ./packaging/windows/build.ps1
+      - run: ./packaging/windows/test-install.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-installer-x64
+          path: dist/Claude-Geo-Guard-Setup-x64.exe
+          if-no-files-found: error
   ubuntu:
     timeout-minutes: 20
     strategy:
