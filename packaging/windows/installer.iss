@@ -17,7 +17,7 @@ UninstallDisplayIcon={app}\claude-geo-guard.exe
 Source: "..\..\dist\claude-geo-guard.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Claude Geo Guard\Open Claude Code"; Filename: "{app}\claude-geo-guard.exe"; Parameters: "launch --wait-on-error --country {code:Country} ""{code:ClaudePath}"""; WorkingDir: "{userprofile}"
+Name: "{userprograms}\Claude Geo Guard\Open Claude Code"; Filename: "{app}\claude-geo-guard.exe"; Parameters: "launch --wait-on-error --country {code:Country} ""{code:ClaudePath}"""; WorkingDir: "{%USERPROFILE}"
 
 [Code]
 var
@@ -37,7 +37,7 @@ begin
     'Select your Claude Code program.',
     'The Start menu shortcut will check your connection before it opens this program.');
   FilePage.Add('Claude Code executable:', 'Claude Code (claude.exe)|claude.exe', '.exe');
-  Candidate := GetPreviousData('ClaudePath', ExpandConstant('{userprofile}\.local\bin\claude.exe'));
+  Candidate := GetPreviousData('ClaudePath', ExpandConstant('{%USERPROFILE}\.local\bin\claude.exe'));
   if not FileExists(Candidate) then Candidate := FileSearch('claude.exe', GetEnv('PATH'));
   FilePage.Values[0] := ExpandConstant('{param:CLAUDE|' + Candidate + '}');
 end;
